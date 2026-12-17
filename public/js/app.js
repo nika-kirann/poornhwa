@@ -31,14 +31,15 @@
   }
 
   // ---------- heart burst ----------
-  function burst(x, y) {
+  function burst(x, y, hearts = false) {
     if (reduceMotion) return;
     const b = document.createElement('div');
-    b.className = 'burst';
+    b.className = hearts ? 'burst hearts' : 'burst';
     b.style.left = `${x}px`;
     b.style.top = `${y}px`;
     for (let i = 0; i < 14; i++) {
       const p = document.createElement('i');
+      if (hearts) p.textContent = '\u2665';
       const a = (Math.PI * 2 * i) / 14 + Math.random() * 0.4;
       const d = 34 + Math.random() * 34;
       p.style.setProperty('--x', `${Math.cos(a) * d}px`);
@@ -90,7 +91,8 @@
     paintFavs();
     $$(`[data-fav="${CSS.escape(slug)}"]`).forEach((x) => { x.classList.remove('pop'); void x.offsetWidth; x.classList.add('pop'); });
     if (adding) {
-      burst(...centerOf(b));
+      burst(...centerOf(b), true);
+      document.dispatchEvent(new CustomEvent('pw:fav', { detail: slug }));
       toast(`${ICON.heart} Saved <b>${esc(b.dataset.title || '')}</b> to your library`);
       if (favCount) { favCount.classList.remove('bump'); void favCount.offsetWidth; favCount.classList.add('bump'); }
     } else toast(`Removed from your library`);
@@ -358,6 +360,258 @@
       noHist();
       toast('Reading history cleared');
     });
+  }
+
+  // ---------- mood (colour theme) menu ----------
+  const moodToggle = $('[data-mood-toggle]');
+  const moodMenu = $('.mood-menu');
+  const MOODS = { crimson: 'Crimson night', amethyst: 'Amethyst haze', noir: 'Noir & gold' };
+  const MOOD_ORDER = Object.keys(MOODS);
+  const currentMood = () => document.documentElement.dataset.mood || 'crimson';
+  function setMood(m, quiet) {
+    if (!MOODS[m]) m = 'crimson';
+    if (m === 'crimson') delete document.documentElement.dataset.mood;
+    else document.documentElement.dataset.mood = m;
+    try { localStorage.setItem('mood', m); } catch { /* ignore */ }
+    $$('[data-mood]', moodMenu || document.createElement('div')).forEach((b) => b.classList.toggle('on', b.dataset.mood === m));
+    if (!quiet) toast(`Mood: <b>${esc(MOODS[m])}</b>`);
+  }
+  if (moodToggle && moodMenu) {
+    setMood(currentMood(), true);
+    const closeMood = () => { moodMenu.hidden = true; moodToggle.setAttribute('aria-expanded', 'false'); };
+    moodToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      moodMenu.hidden = !moodMenu.hidden;
+      moodToggle.setAttribute('aria-expanded', String(!moodMenu.hidden));
+    });
+    moodMenu.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-mood]');
+      if (!b) return;
+      setMood(b.dataset.mood);
+      closeMood();
+      document.dispatchEvent(new CustomEvent('pw:mood', { detail: b.dataset.mood }));
+    });
+    document.addEventListener('click', (e) => { if (!moodMenu.hidden && !e.target.closest('.mood-wrap')) closeMood(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMood(); });
+  }
+
+  // ---------- magnetic buttons + heart sparks ----------
+  if (finePointer && !reduceMotion) {
+    let magnet = null;
+    document.addEventListener('pointermove', (e) => {
+      const el = e.target.closest?.('.btn, .round, .heart-btn');
+      if (magnet && magnet !== el) {
+        magnet.classList.remove('magnet-active');
+        magnet.style.removeProperty('--mx-t'); magnet.style.removeProperty('--my-t');
+        magnet = null;
+      }
+      if (!el || el.closest('.gate-card, .admin')) return;
+      const r = el.getBoundingClientRect();
+      const dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
+      const dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+      const pull = Math.min(8, 4 + r.width / 40);
+      magnet = el;
+      el.classList.add('magnet-active');
+      el.style.setProperty('--mx-t', `${(dx * pull).toFixed(1)}px`);
+      el.style.setProperty('--my-t', `${(dy * pull * 0.6).toFixed(1)}px`);
+    }, { passive: true });
+    document.addEventListener('pointerleave', () => { magnet?.style.removeProperty('--mx-t'); magnet?.style.removeProperty('--my-t'); magnet = null; });
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.btn.primary, .hero .btn');
+    if (b && !b.closest('form')) burst(e.clientX || centerOf(b)[0], e.clientY || centerOf(b)[1], true);
+  });
+
+  // hero spotlight
+  const heroEl = $('.hero');
+  if (heroEl && finePointer) {
+    heroEl.addEventListener('pointermove', (e) => {
+      const r = heroEl.getBoundingClientRect();
+      heroEl.style.setProperty('--sx', `${e.clientX - r.left}px`);
+      heroEl.style.setProperty('--sy', `${e.clientY - r.top}px`);
+    }, { passive: true });
+  }
+
+  // ---------- Scarlet, the hostess ----------
+  const mascot = $('[data-mascot]');
+  const summon = $('[data-mascot-summon]');
+  if (mascot && summon) {
+    const figure = $('.m-figure', mascot);
+    const bubble = $('.m-bubble', mascot);
+    const textEl = $('.m-text', bubble);
+    const actionsEl = $('.m-actions', bubble);
+    const looks = $$('.m-look', mascot);
+    const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+    const ss = { get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch { /* ignore */ } } };
+    let typing; let bubbleTimer; let stateTimers = {};
+
+    const flash = (cls, ms) => {
+      clearTimeout(stateTimers[cls]);
+      mascot.classList.add(cls);
+      stateTimers[cls] = setTimeout(() => mascot.classList.remove(cls), ms);
+    };
+
+    function hideBubble() {
+      clearTimeout(bubbleTimer); clearInterval(typing);
+      mascot.classList.remove('talk');
+      if (bubble.hidden) return;
+      bubble.classList.add('out');
+      setTimeout(() => { bubble.hidden = true; bubble.classList.remove('out'); }, 240);
+    }
+    function say(text, actions = [], linger = 7000) {
+      clearTimeout(bubbleTimer); clearInterval(typing);
+      bubble.hidden = false; bubble.classList.remove('out');
+      actionsEl.innerHTML = '';
+      for (const a of actions) {
+        const b = document.createElement(a.href ? 'a' : 'button');
+        b.className = 'chip';
+        b.textContent = a.label;
+        if (a.href) b.href = a.href; else { b.type = 'button'; b.addEventListener('click', a.run); }
+        actionsEl.append(b);
+      }
+      mascot.classList.add('talk');
+      if (reduceMotion) { textEl.textContent = text; mascot.classList.remove('talk'); }
+      else {
+        let n = 0;
+        textEl.innerHTML = '<span class="caret"></span>';
+        const caret = textEl.firstChild;
+        typing = setInterval(() => {
+          n += 1;
+          textEl.textContent = text.slice(0, n);
+          textEl.append(caret);
+          mascot.classList.toggle('talk', n < text.length && n % 4 < 2);
+          if (n >= text.length) { clearInterval(typing); caret.remove(); mascot.classList.remove('talk'); }
+        }, 28);
+      }
+      if (linger) bubbleTimer = setTimeout(hideBubble, linger + text.length * 28);
+    }
+
+    // where to go next
+    const lastRead = () => Object.entries(getHistory()).sort((a, b) => b[1].at - a[1].at)[0];
+    const menu = () => {
+      const acts = [{ label: 'Surprise me', href: '/random' }];
+      const lr = lastRead();
+      if (lr) acts.push({ label: 'Continue reading', href: `/series/${encodeURIComponent(lr[0])}/${encodeURIComponent(lr[1].ch)}` });
+      acts.push({ label: 'Change the mood', run: () => { const i = MOOD_ORDER.indexOf(currentMood()); setMood(MOOD_ORDER[(i + 1) % MOOD_ORDER.length]); react('mood'); } });
+      acts.push({ label: 'Hide for now', run: () => setVisible(false) });
+      return acts;
+    };
+
+    const LINES = {
+      click: [
+        'Mm, you found me. Looking for something to keep you up tonight?',
+        'Careful, darling. Poke me again and I might start choosing your stories for you.',
+        'Your taste is showing… and I like it.',
+        'One more chapter? I won’t tell anyone.',
+        'You look like you need a little drama in your life.',
+        'Stay a while. The best part is always the next page.',
+      ],
+      fav: ['Ooh, good choice. I’ll keep that one warm for you.', 'Saved! You have excellent taste, sweetheart.', 'That one? Mm. Bold. I approve.'],
+      idle: ['Still there? Don’t leave me waiting…', 'Psst. The next chapter is getting lonely.', 'If you can’t decide, let me pick something for you.'],
+      mood: ['How’s this for a change of mood?', 'Do you like me in this light?', 'A new colour for a new kind of night.'],
+    };
+    const page = document.body.className;
+    function greeting() {
+      const h = new Date().getHours();
+      const when = h < 5 ? 'Up this late? Naughty.' : h < 12 ? 'Good morning, darling.' : h < 18 ? 'Hello, gorgeous.' : 'Good evening, darling.';
+      if (page.includes('library')) return `${when} Your little collection is right here.`;
+      if (page.includes('series-page')) return `${when} This one’s a favourite. Shall we start at chapter one?`;
+      const lr = lastRead();
+      if (lr) return `${when} Back for more of “${lr[1].title || 'your story'}”?`;
+      return `${when} I’m Scarlet. Let me show you around.`;
+    }
+    function react(kind) {
+      if (kind === 'fav') { flash('hearts', 2200); flash('blush', 3000); say(pick(LINES.fav)); return; }
+      if (kind === 'mood') { flash('wink', 900); say(pick(LINES.mood), [], 4000); return; }
+    }
+
+    function kissAt() {
+      flash('kiss', 900);
+      if (reduceMotion) return;
+      const k = document.createElement('span');
+      k.className = 'm-kiss';
+      k.textContent = '♥';
+      k.style.left = '42%'; k.style.top = '30%';
+      mascot.append(k);
+      setTimeout(() => k.remove(), 1700);
+    }
+
+    function setVisible(on) {
+      store.set('mascot', on ? 'on' : 'off');
+      if (on) {
+        summon.hidden = true; mascot.hidden = false;
+        requestAnimationFrame(() => requestAnimationFrame(() => mascot.classList.add('in')));
+        setTimeout(() => { flash('wink', 800); say('Missed me? I knew you would.', menu()); }, 700);
+      } else {
+        hideBubble();
+        mascot.classList.remove('in');
+        setTimeout(() => { mascot.hidden = true; summon.hidden = false; }, 500);
+        toast('Scarlet will be waiting. Tap the heart to call her back.');
+      }
+    }
+
+    const hiddenPref = store.get('mascot', 'on') === 'off';
+    if (hiddenPref) summon.hidden = false;
+    else {
+      mascot.hidden = false;
+      setTimeout(() => mascot.classList.add('in'), 500);
+      const key = `greeted:${page}`;
+      if (!ss.get(key)) {
+        ss.set(key, '1');
+        setTimeout(() => { flash('wink', 800); say(greeting(), menu(), 9000); }, 1700);
+      }
+    }
+    summon.addEventListener('click', () => setVisible(true));
+    $('[data-m-hide-bubble]', bubble).addEventListener('click', hideBubble);
+
+    figure.addEventListener('click', () => {
+      kissAt();
+      say(pick(LINES.click), menu());
+    });
+    figure.addEventListener('pointerenter', () => { if (!mascot.classList.contains('kiss')) flash('wink', 650); });
+
+    // blink every few seconds
+    (function blinkLoop() {
+      setTimeout(() => {
+        if (!mascot.hidden && !document.hidden) {
+          flash('blink', 140);
+          if (Math.random() < 0.25) setTimeout(() => flash('blink', 130), 260);
+        }
+        blinkLoop();
+      }, 2400 + Math.random() * 3600);
+    }());
+
+    // eyes follow the pointer
+    if (finePointer && !reduceMotion) {
+      let raf = 0; let px = 0; let py = 0;
+      document.addEventListener('pointermove', (e) => {
+        px = e.clientX; py = e.clientY;
+        if (raf || mascot.hidden) return;
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          const r = figure.getBoundingClientRect();
+          const cx = r.left + r.width / 2; const cy = r.top + r.height * 0.42;
+          const dx = px - cx; const dy = py - cy;
+          const d = Math.hypot(dx, dy) || 1;
+          const m = Math.min(1, d / 260);
+          const tx = (dx / d) * 2.6 * m; const ty = (dy / d) * 1.8 * m;
+          looks.forEach((l) => { l.style.transform = `translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px)`; });
+        });
+      }, { passive: true });
+    }
+
+    // react when something is saved or the mood changes
+    document.addEventListener('pw:fav', () => { if (!mascot.hidden) react('fav'); });
+    document.addEventListener('pw:mood', () => { if (!mascot.hidden) react('mood'); });
+
+    // a little tease if you go quiet
+    let idleTimer;
+    const resetIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => { if (!mascot.hidden && bubble.hidden && !document.hidden) { flash('wink', 900); say(pick(LINES.idle), [{ label: 'Surprise me', href: '/random' }]); } }, 45000);
+    };
+    ['pointerdown', 'keydown', 'scroll'].forEach((ev) => window.addEventListener(ev, resetIdle, { passive: true }));
+    resetIdle();
   }
 
   // ---------- reader ----------

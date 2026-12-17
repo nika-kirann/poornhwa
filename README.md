@@ -11,6 +11,16 @@ Render's free tier, with data in Supabase and images in a private Telegram chann
 - **Look and feel:** a dark, black-cherry and crimson theme with Playfair Display and Inter (bundled
   locally under the SIL Open Font License), soft drifting light, film grain, and glass panels. It
   respects `prefers-reduced-motion`.
+- **Moods:** three colour themes (Crimson night, Amethyst haze, Noir & gold) from the Mood menu,
+  remembered between visits and applied before the page paints.
+- **Scarlet, the hostess:** an animated SVG character (an adult woman: flirty, never nude) who sits in
+  the corner of the public pages. Her eyes follow the pointer, and she blinks and winks. Click her for
+  a blown kiss and a line, plus shortcuts (Surprise me, Continue reading, Change the mood). She reacts
+  with heart eyes when you save a series, and greets you once per visit by time of day. "Hide for now"
+  tucks her away into a small heart button. She also appears on the age gate and at the end of each
+  chapter, stays out of the reader, and disappears in discreet mode.
+- **Interactive buttons:** buttons lean toward the cursor, primary buttons have a spinning glow edge
+  and throw hearts when clicked, and a soft spotlight follows the pointer across the hero.
 - **Home page:**
   - an auto-rotating carousel of the most-read series; hovering pauses it, and you can swipe it on phones
   - a "Trending" row with big ranking numbers, a "Fresh & new" row, and "Pick up where you left off"
@@ -165,6 +175,7 @@ src/db.js            Postgres schema and queries
 src/storage.js       image storage: Telegram channel, or local disk in development
 src/views.js         public page templates
 src/admin-views.js   admin templates
+src/mascot.js        Scarlet, the SVG hostess (shared by the widget, age gate and reader)
 public/              CSS, fonts, and the site script (pre.js applies discreet mode before first paint)
 scripts/seed.js      demo data
 Dockerfile           production image

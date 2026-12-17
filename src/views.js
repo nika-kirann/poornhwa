@@ -1,3 +1,5 @@
+const { mascotSvg } = require('./mascot');
+
 const SITE = process.env.SITE_NAME || 'Poornhwa';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
@@ -30,6 +32,8 @@ const ICONS = {
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   sort: '<path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
+  palette: '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H17a4 4 0 0 0 4-4c0-4.4-4-8.2-9-8.2z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7" r="1.2"/><circle cx="15.5" cy="7.5" r="1.2"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
 };
 const icon = (name, cls = '') => `<svg class="ic ic-${name} ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -63,6 +67,15 @@ ${chrome ? `<header class="topbar">
   <nav>
     <a href="/random" class="nav-btn" title="Surprise me">${icon('shuffle')}<span>Surprise me</span></a>
     <a href="/library" class="nav-btn" title="My library">${icon('book')}<span>Library</span><b class="fav-count" hidden></b></a>
+    <div class="mood-wrap">
+      <button type="button" class="nav-btn" data-mood-toggle aria-haspopup="true" aria-expanded="false" title="Change the mood">${icon('palette')}<span>Mood</span></button>
+      <div class="mood-menu" role="menu" hidden>
+        <p>Set the mood</p>
+        <button type="button" role="menuitem" data-mood="crimson"><i class="sw crimson"></i>Crimson night</button>
+        <button type="button" role="menuitem" data-mood="amethyst"><i class="sw amethyst"></i>Amethyst haze</button>
+        <button type="button" role="menuitem" data-mood="noir"><i class="sw noir"></i>Noir &amp; gold</button>
+      </div>
+    </div>
     <button type="button" class="nav-btn" data-discreet title="Discreet mode: blur covers until hovered">${icon('eye', 'when-off')}${icon('eyeOff', 'when-on')}<span>Discreet</span></button>
     ${admin ? `<a href="/admin" class="nav-btn" title="Admin">${icon('user')}<span>Admin</span></a>` : ''}
   </nav>
@@ -73,10 +86,24 @@ ${chrome ? `<footer class="footer">
   <p>All characters depicted are 18 years of age or older. Strictly for adults.</p>
   <p><a href="/policy">Content policy &amp; takedowns</a> · Press <kbd>Esc</kbd> twice to leave in a hurry.</p>
 </footer>` : ''}
+${chrome ? mascotWidget() : ''}
 <div class="toasts" aria-live="polite"></div>
 <script src="/static/js/app.js" defer></script>
 </body>
 </html>`;
+}
+
+function mascotWidget() {
+  return `<aside class="mascot" data-mascot aria-label="Scarlet, your hostess" hidden>
+  <div class="m-bubble" hidden aria-live="polite">
+    <button type="button" class="m-close" data-m-hide-bubble aria-label="Close">${icon('close')}</button>
+    <p class="m-who">Scarlet</p>
+    <p class="m-text"></p>
+    <div class="m-actions"></div>
+  </div>
+  <button type="button" class="m-figure" aria-label="Talk to Scarlet"><span class="m-halo"></span>${mascotSvg({ id: 'ms' })}</button>
+</aside>
+<button type="button" class="mascot-summon" data-mascot-summon aria-label="Call Scarlet back" hidden>${icon('heart')}<span>Scarlet</span></button>`;
 }
 
 function ageGate({ next }) {
@@ -91,6 +118,11 @@ function ageGate({ next }) {
 <body class="gate">
   <div class="ambient" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="curtain left" aria-hidden="true"></div><div class="curtain right" aria-hidden="true"></div>
+  <div class="gate-stage">
+  <div class="gate-mascot mascot-auto" aria-hidden="true">
+    <div class="gate-quote">“Come in, darling.<br>I’ve been waiting for you…”</div>
+    ${mascotSvg({ id: 'gm' })}
+  </div>
   <div class="gate-card">
     <div class="gate-seal"><span>18</span><small>+</small></div>
     <p class="eyebrow">Members of legal age only</p>
@@ -103,6 +135,7 @@ function ageGate({ next }) {
       <button class="btn primary glow big" name="confirm" value="yes">I’m 18 or older — let me in</button>
     </form>
     <a class="leave" href="https://www.google.com" rel="noreferrer">No thanks, take me away</a>
+  </div>
   </div>
 </body></html>`;
 }
@@ -297,6 +330,7 @@ function reader({ s, c }) {
     </div>
     <div class="tapzones" aria-hidden="true"><i data-tap="-1"></i><i data-tap="0"></i><i data-tap="1"></i></div>
     <section class="chapter-end">
+      <div class="end-mascot mascot-auto" aria-hidden="true">${mascotSvg({ id: 'em' })}</div>
       <p class="eyebrow">End of chapter ${esc(fmtNum(c.number))}</p>
       <h2>${c.next ? 'Don’t stop now…' : 'You’ve caught up.'}</h2>
       <button type="button" class="love-btn" data-love aria-label="Loved this chapter">${icon('heart')}<span>Loved it</span></button>
@@ -360,7 +394,7 @@ function libraryPage({ admin }) {
     <div class="rail-head"><h2>${icon('book', 'h-ic')}History</h2><button class="btn ghost small" id="clear-history" type="button">Clear history</button></div>
     <div class="rail continue-list" id="history-list"></div>
   </section>`;
-  return layout({ title: 'My library', body, admin });
+  return layout({ title: 'My library', body, admin, bodyClass: 'library' });
 }
 
 function policy({ admin, contact }) {
