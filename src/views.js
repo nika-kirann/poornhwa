@@ -1,3 +1,6 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { mascotSvg } = require('./mascot');
 
 const SITE = process.env.SITE_NAME || 'Poornhwa';
@@ -6,6 +9,18 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 
+// Static file URLs carry a fingerprint of the file's contents, so browsers that cached an older
+// version (static files are cached for days) fetch the new one as soon as it changes.
+const assetVersions = new Map();
+function asset(rel) {
+  if (!assetVersions.has(rel)) {
+    let v = '';
+    try { v = crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, '..', 'public', rel))).digest('hex').slice(0, 10); } catch { /* missing file: no version */ }
+    assetVersions.set(rel, v);
+  }
+  const v = assetVersions.get(rel);
+  return `/static/${rel}${v ? `?v=${v}` : ''}`;
+}
 const fmtNum = (n) => (n == null ? '' : String(n));
 const isNew = (iso) => Date.now() - Date.parse(iso) < 7 * 864e5;
 const media = (rel) => `/media/${esc(rel)}`;
@@ -63,8 +78,8 @@ function layout({ title, body, bodyClass = '', admin = false, chrome = true, scr
 <meta name="theme-color" content="#0b0609">
 <title>${esc(title ? `${title} · ${SITE}` : SITE)}</title>
 <link rel="preload" href="/static/fonts/playfair-display-latin-wght-italic.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/css/style.css">
-<script src="/static/js/pre.js"></script>
+<link rel="stylesheet" href="${asset('css/style.css')}">
+<script src="${asset('js/pre.js')}"></script>
 </head>
 <body class="${esc(bodyClass)}">
 <div class="ambient" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -102,8 +117,8 @@ ${chrome ? `<footer class="footer">
 </footer>` : ''}
 ${chrome ? mascotWidget() : ''}
 <div class="toasts" aria-live="polite"></div>
-<script src="/static/js/app.js" defer></script>
-${script ? `<script src="/static/js/${esc(script)}" defer></script>\n` : ''}</body>
+<script src="${asset('js/app.js')}" defer></script>
+${script ? `<script src="${esc(asset(`js/${script}`))}" defer></script>\n` : ''}</body>
 </html>`;
 }
 
@@ -127,7 +142,7 @@ function ageGate({ next }) {
 <meta name="rating" content="adult"><meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#0b0609">
 <title>After dark · ${esc(SITE)}</title>
-<link rel="stylesheet" href="/static/css/style.css">
+<link rel="stylesheet" href="${asset('css/style.css')}">
 </head>
 <body class="gate">
   <div class="ambient" aria-hidden="true"><i></i><i></i><i></i></div>
