@@ -5,7 +5,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
 }[c]));
 
 const fmtNum = (n) => (n == null ? '' : String(n));
-const isNew = (sqlDate) => Date.now() - Date.parse(`${sqlDate.replace(' ', 'T')}Z`) < 7 * 864e5;
+const isNew = (iso) => Date.now() - Date.parse(iso) < 7 * 864e5;
 const media = (rel) => `/media/${esc(rel)}`;
 
 // Inline SVG icons (stroke style, inherit currentColor).

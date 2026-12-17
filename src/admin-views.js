@@ -14,7 +14,7 @@ function login({ error }) {
   });
 }
 
-function dashboard({ series, openReports, csrf }) {
+function dashboard({ series, openReports, csrf, storage = '' }) {
   return layout({
     title: 'Admin',
     admin: true,
@@ -24,6 +24,7 @@ function dashboard({ series, openReports, csrf }) {
         <a class="btn" href="/admin/reports">Reports${openReports ? ` <span class="pill">${openReports}</span>` : ''}</a>
         <form class="inline" method="post" action="/admin/logout"><input type="hidden" name="csrf" value="${esc(csrf)}"><button class="btn ghost">Log out</button></form></div>
       </div>
+      ${storage ? `<p class="${storage.startsWith('NOT WORKING') ? 'error' : 'hint'}">Image storage: ${esc(storage)}</p>` : ''}
       <table class="table">
         <thead><tr><th>Title</th><th>Status</th><th>Chapters</th><th>Views</th><th>Updated</th></tr></thead>
         <tbody>${series.map((s) => `<tr>
@@ -106,7 +107,7 @@ function reports({ rows, csrf }) {
       <table class="table">
         <thead><tr><th>When</th><th>Reason</th><th>Content</th><th>Details</th><th></th></tr></thead>
         <tbody>${rows.map((r) => `<tr class="${r.resolved ? 'resolved' : ''} ${r.reason === 'minor' ? 'urgent' : ''}">
-          <td>${esc(r.created_at)}</td><td>${esc(r.reason)}</td>
+          <td>${esc(String(r.created_at).slice(0, 16).replace("T", " "))}</td><td>${esc(r.reason)}</td>
           <td>${r.slug ? `<a href="/series/${esc(r.slug)}${r.chapter_number != null ? `/${esc(fmtNum(r.chapter_number))}` : ''}">${esc(r.title)}${r.chapter_number != null ? ` ch. ${esc(fmtNum(r.chapter_number))}` : ''}</a>` : '<em>deleted</em>'}</td>
           <td>${esc(r.details)}</td>
           <td>${r.resolved ? 'Resolved' : `<form class="inline" method="post" action="/admin/reports/${r.id}/resolve"><input type="hidden" name="csrf" value="${esc(csrf)}"><button class="btn small">Resolve</button></form>`}</td>

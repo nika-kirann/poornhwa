@@ -1,7 +1,8 @@
 # poornhwa
 
 A self-hosted reader for adult manhwa and webtoons. You upload the series and chapters yourself
-through an admin panel, and readers get a webtoon-style reader behind an 18+ age gate.
+through an admin panel, and readers get a webtoon-style reader behind an 18+ age gate. It runs on
+Render's free tier, with data in Supabase and images in a private Telegram channel.
 
 ## Features
 
@@ -41,12 +42,86 @@ through an admin panel, and readers get a webtoon-style reader behind an 18+ age
   - CSRF tokens on admin forms, signed cookies, and a login lockout after 5 failed attempts
   - a strict Content Security Policy, and `noindex` on every page
 
-## Running it
+## How it's put together
 
-Requires Node.js 22.13 or later. It uses the built-in `node:sqlite`, so there's no native build step.
+- **Supabase (Postgres)** stores everything except the images: series, chapters, tags, reports, and
+  the key used to sign cookies. Tables are created automatically on first start.
+- **A private Telegram channel** stores the images. A bot posts each cover and page to the channel as a
+  file (uncompressed), in albums of 10. The database keeps Telegram's `file_id`, and `/media/<id>`
+  streams the image back through the server, behind the age gate. Recently viewed images are cached
+  in memory (`MEDIA_CACHE_MB`, 64 MB by default), and browsers cache them for a year.
+- **Render** runs the Docker image. `/healthz` is the health check for Render and UptimeRobot.
+
+## Deploying on Render (free)
+
+### 1. Supabase
+
+1. Create a project at supabase.com. Pick the region closest to where you'll run Render.
+2. Click **Connect**, then copy the **Session pooler** connection string and put your database password
+   into it. Render can only connect over IPv4, and Supabase's direct connection is IPv6-only, so use
+   the pooler.
+   It looks like `postgresql://postgres.abcd1234:PASSWORD@aws-0-us-west-1.pooler.supabase.com:5432/postgres`.
+
+### 2. Telegram
+
+1. In Telegram, message **@BotFather**, send `/newbot`, and copy the **token** it gives you.
+2. Create a **private channel**. Add the bot as an **administrator** with permission to post and
+   delete messages.
+3. Find the channel ID:
+   1. Post any message in the channel.
+   2. Open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser.
+   3. Copy `channel_post.chat.id`. It starts with `-100`, for example `-1001234567890`.
+
+   If that page shows `"result":[]`, post another message and reload.
+
+### 3. Render
+
+1. Push this repo to GitHub.
+2. In Render, choose **New → Blueprint** and select the repo. `render.yaml` sets up a free Docker web
+   service with `/healthz` as its health check.
+   - Or choose **New → Web Service → Docker**, and set **Health Check Path** to `/healthz` yourself.
+3. Fill in the environment variables: `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHANNEL_ID`,
+   `ADMIN_PASSWORD` and, optionally, `CONTACT_EMAIL`. The blueprint generates `SESSION_SECRET` for you.
+4. Deploy. The log should say `Storage: Telegram channel "…" via @yourbot`. If it says `NOT WORKING`,
+   the reason follows. It's also shown at the top of `/admin`.
+5. Optional: add the demo series by running `npm run seed` from your own computer, with the same
+   environment variables in a `.env` file. Remove them later with `npm run seed -- --reset`.
+
+### 4. UptimeRobot
+
+Render's free tier puts the service to sleep after 15 minutes without traffic.
+
+1. In UptimeRobot, add a monitor: type **HTTP(s)**, URL `https://<your-app>.onrender.com/healthz`,
+   interval **5 minutes**.
+2. `/healthz` answers `200 {"status":"ok","db":"ok",…}`. It answers `503` if the database can't be
+   reached, so you also get an alert when Supabase is down. Each check runs a tiny query, which also
+   stops Supabase from pausing a free project after a week without activity.
+
+### Free-tier limits to know
+
+- **Render:** 750 instance hours a month, enough for one service running all month. About 100 GB of
+  outbound bandwidth a month. Every image passes through the server, so bandwidth is the limit you'll
+  hit first; the memory cache and browser caching help.
+- **Supabase:** a 500 MB database. Images don't count, since they're in Telegram, so that's plenty.
+- **Telegram:**
+  - bots can download files only up to **20 MB**, so each page must be under 20 MB (normal for
+    webtoon pages)
+  - Telegram limits how fast a bot can post. Big chapters upload in albums of 10, and the server
+    waits and retries when Telegram says to slow down
+  - keep your original files somewhere else too: Telegram can remove a channel or bot, and the images
+    go with it
+
+## Running locally
+
+Requires Node.js 22 or later and a Postgres database. That can be your Supabase project, or a local
+one from `docker compose up db`.
 
 ```bash
 npm install
+```
+
+```bash
+cp .env.example .env    # then fill in DATABASE_URL and ADMIN_PASSWORD
 ```
 
 ```bash
@@ -54,33 +129,44 @@ npm run seed            # optional: adds 6 demo series made of abstract placehol
 ```
 
 ```bash
-ADMIN_PASSWORD='choose-a-long-password' npm start
+npm run dev
 ```
 
-Open http://localhost:3000. The admin panel is at `/admin`.
+Open http://localhost:3000. The admin panel is at `/admin`. If the `TELEGRAM_*` variables are empty,
+images are saved in `uploads/` instead.
+
+To run the app and a database together in Docker, use `docker compose up --build`. The app is then at
+http://localhost:3000, and the admin password is `admin` unless you set `ADMIN_PASSWORD`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `DATABASE_URL` | *(required)* | Postgres or Supabase connection string |
+| `TELEGRAM_BOT_TOKEN` | *(unset: local disk)* | Bot token from @BotFather |
+| `TELEGRAM_CHANNEL_ID` | *(unset: local disk)* | Private channel ID, like `-1001234567890` |
 | `ADMIN_PASSWORD` | *(unset: admin disabled)* | Password for `/admin` |
-| `PORT` | `3000` | HTTP port |
 | `SITE_NAME` | `Poornhwa` | Name shown in the header and titles |
 | `CONTACT_EMAIL` | *(none)* | Takedown contact shown on `/policy` |
-| `SESSION_SECRET` | auto-generated into `data/.secret` | Key for signing cookies |
-| `DB_PATH` | `data/poornhwa.db` | SQLite database file |
-| `UPLOADS_DIR` | `uploads/` | Where cover and page images are stored |
-| `NODE_ENV` | — | Set to `production` to mark cookies `Secure` (needs HTTPS) |
-
-To remove the demo series later, run `npm run seed -- --reset`, or delete them in the admin panel.
+| `SESSION_SECRET` | generated and stored in the database | Key for signing cookies |
+| `PORT` | `3000` (`10000` in Docker) | HTTP port |
+| `NODE_ENV` | — | `production` marks cookies `Secure` and sends HSTS |
+| `MEDIA_CACHE_MB` | `64` | Memory used to cache images fetched from Telegram |
+| `PG_POOL_MAX` | `5` | Maximum database connections |
+| `TELEGRAM_API_BASE` | `https://api.telegram.org` | Point at a self-hosted Bot API server to lift the 20 MB limit |
+| `UPLOADS_DIR` | `uploads/` | Image folder when Telegram isn't configured |
 
 ## Layout
 
 ```
-src/server.js        routes, age gate, admin auth, uploads
-src/db.js            SQLite schema and queries
+src/server.js        routes, age gate, admin auth, uploads, /healthz
+src/db.js            Postgres schema and queries
+src/storage.js       image storage: Telegram channel, or local disk in development
 src/views.js         public page templates
 src/admin-views.js   admin templates
 public/              CSS, fonts, and the site script (pre.js applies discreet mode before first paint)
 scripts/seed.js      demo data
+Dockerfile           production image
+render.yaml          Render blueprint
+docker-compose.yml   local app and Postgres
 ```
 
 ## Before you go live
@@ -94,7 +180,7 @@ Running an adult site comes with legal duties that depend on where you and your 
   third-party age-verification provider.
 - **Minors:** never host sexual content depicting or appearing to depict minors. Act on reports at
   once. In many countries, operators are legally required to report CSAM (in the US, to NCMEC).
-- **Hosting and payments:** many hosts, CDNs and payment processors forbid adult content. Pick
-  providers that allow it.
-- **Operations:** put HTTPS in front of it (Caddy or nginx), set `NODE_ENV=production`, set a
-  `CONTACT_EMAIL` for takedowns, and back up `data/` and `uploads/`.
+- **Hosting and payments:** check the acceptable-use rules of every service you rely on (Render,
+  Supabase, Telegram, your domain registrar, any payment processor). Many restrict adult content.
+- **Operations:** set a `CONTACT_EMAIL` for takedowns, back up the Supabase database (Supabase →
+  Database → Backups, or `pg_dump`), and keep your original image files.

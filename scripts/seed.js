@@ -1,11 +1,12 @@
-// Fills the database with demo series made of plain placeholder panels (SVG),
-// so the reader can be tried out before any real content is uploaded.
-// Usage: npm run seed   (add --reset to wipe existing demo data first)
+// Fills the database with demo series made of abstract placeholder art (SVG), uploaded through the
+// configured storage (your Telegram channel in production), so the site can be tried before real
+// content is added.
+// Usage: npm run seed            (add -- --reset to remove the demo series first)
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const { db, tx, setTags } = require('../src/db');
-
-const UPLOADS = process.env.UPLOADS_DIR || path.join(__dirname, '..', 'uploads');
+const db = require('../src/db');
+const storage = require('../src/storage');
 
 const DEMOS = [
   { title: 'Demo: Midnight Contract', author: 'Placeholder Studio', status: 'ongoing', hue: 340, views: 18400,
@@ -57,37 +58,55 @@ const svg = (w, h, hue, label, sub, seed = 1) => {
 </svg>`;
 };
 
-const write = (rel, content) => {
-  fs.mkdirSync(path.dirname(path.join(UPLOADS, rel)), { recursive: true });
-  fs.writeFileSync(path.join(UPLOADS, rel), content);
-  return rel;
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poornhwa-seed-'));
+let n = 0;
+const tmpSvg = (content) => {
+  const p = path.join(tmpDir, `${n++}.svg`);
+  fs.writeFileSync(p, content);
+  return { path: p, mime: 'image/svg+xml' };
 };
 
-if (process.argv.includes('--reset')) {
+async function main() {
+  await db.migrate();
+  console.log(`Storage: ${await storage.check()}`);
+  if (process.argv.includes('--reset')) {
+    for (const d of DEMOS) {
+      const s = await db.one('SELECT id, cover FROM series WHERE title = $1', [d.title]);
+      if (!s) continue;
+      const files = (await db.all('DELETE FROM pages WHERE chapter_id IN (SELECT id FROM chapters WHERE series_id = $1) RETURNING file', [s.id])).map((r) => r.file);
+      await db.q('DELETE FROM series WHERE id = $1', [s.id]);
+      await storage.remove([...files, s.cover]);
+      console.log(`removed: ${d.title}`);
+    }
+  }
   for (const d of DEMOS) {
-    const s = db.prepare('SELECT id FROM series WHERE title = ?').get(d.title);
-    if (!s) continue;
-    db.prepare('DELETE FROM series WHERE id = ?').run(s.id);
-    fs.rmSync(path.join(UPLOADS, 'pages', String(s.id)), { recursive: true, force: true });
+    if (await db.one('SELECT 1 FROM series WHERE title = $1', [d.title])) { console.log(`skip: ${d.title}`); continue; }
+    const slug = d.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    // One upload call per series: the cover followed by every page of every chapter.
+    const files = [tmpSvg(svg(600, 800, d.hue, d.title.replace('Demo: ', ''), 'a demo series', 1))];
+    for (let c = 1; c <= d.chapters; c++) {
+      for (let p = 0; p < 8; p++) {
+        const h = [1200, 1600, 1000, 1400][p % 4];
+        files.push(tmpSvg(svg(800, h, (d.hue + p * 8) % 360, `Chapter ${c}`, `panel ${p + 1} of 8`, c * 10 + p)));
+      }
+    }
+    const ids = await storage.putMany(files, (done, total) => process.stdout.write(`\r  uploading ${d.title}: ${done}/${total}`));
+    process.stdout.write('\n');
+    await db.tx(async (cl) => {
+      const { rows } = await cl.query('INSERT INTO series (slug, title, author, description, status, cover, views) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id',
+        [slug, d.title, d.author, d.description, d.status, ids[0], d.views]);
+      const sid = rows[0].id;
+      await db.setTags(cl, sid, d.tags);
+      for (let c = 1; c <= d.chapters; c++) {
+        const ch = await cl.query('INSERT INTO chapters (series_id, number, title) VALUES ($1, $2, $3) RETURNING id', [sid, c, `Part ${c}`]);
+        const pageIds = ids.slice(1 + (c - 1) * 8, 1 + c * 8);
+        await cl.query('INSERT INTO pages (chapter_id, idx, file) SELECT $1, i - 1, f FROM unnest($2::text[]) WITH ORDINALITY AS t(f, i)', [ch.rows[0].id, pageIds]);
+      }
+    });
+    console.log(`added: ${d.title}`);
   }
 }
 
-for (const d of DEMOS) {
-  if (db.prepare('SELECT 1 FROM series WHERE title = ?').get(d.title)) { console.log(`skip: ${d.title}`); continue; }
-  const slug = d.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  tx(() => {
-    const cover = write(`covers/${slug}.svg`, svg(600, 800, d.hue, d.title.replace('Demo: ', ''), 'a demo series', 1));
-    const sid = Number(db.prepare('INSERT INTO series (slug, title, author, description, status, cover, views) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(slug, d.title, d.author, d.description, d.status, cover, d.views).lastInsertRowid);
-    setTags(sid, d.tags);
-    for (let n = 1; n <= d.chapters; n++) {
-      const cid = Number(db.prepare('INSERT INTO chapters (series_id, number, title) VALUES (?, ?, ?)').run(sid, n, `Part ${n}`).lastInsertRowid);
-      for (let p = 0; p < 8; p++) {
-        const h = [1200, 1600, 1000, 1400][p % 4];
-        const file = write(`pages/${sid}/c${n}-p${p + 1}.svg`, svg(800, h, (d.hue + p * 8) % 360, `Chapter ${n}`, `panel ${p + 1} of 8`, n * 10 + p));
-        db.prepare('INSERT INTO pages (chapter_id, idx, file) VALUES (?, ?, ?)').run(cid, p, file);
-      }
-    }
-  });
-  console.log(`added: ${d.title}`);
-}
+main()
+  .catch((e) => { console.error(e.message); process.exitCode = 1; })
+  .finally(() => { fs.rmSync(tmpDir, { recursive: true, force: true }); db.pool.end(); });

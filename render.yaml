@@ -1,0 +1,27 @@
+# Render Blueprint: New → Blueprint → pick this repo. Render asks for the values marked sync: false.
+services:
+  - type: web
+    name: poornhwa
+    runtime: docker
+    plan: free
+    # Pick the region closest to your Supabase project (oregon, ohio, virginia, frankfurt, singapore).
+    region: oregon
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL # Supabase → Connect → Session pooler connection string
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN # from @BotFather
+        sync: false
+      - key: TELEGRAM_CHANNEL_ID # e.g. -1001234567890
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: SITE_NAME
+        value: Poornhwa
+      - key: CONTACT_EMAIL
+        sync: false

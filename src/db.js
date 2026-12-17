@@ -1,143 +1,198 @@
-const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+// Postgres data layer. Works with Supabase (use its pooler connection string) or any Postgres.
+const crypto = require('node:crypto');
+const { Pool, types } = require('pg');
 
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'poornhwa.db');
-const db = new DatabaseSync(DB_PATH);
+// Return timestamps as ISO strings and bigint counts as numbers.
+types.setTypeParser(1184, (v) => new Date(v).toISOString()); // timestamptz
+types.setTypeParser(1114, (v) => new Date(`${v}Z`).toISOString()); // timestamp
+types.setTypeParser(20, (v) => Number(v)); // int8
 
-db.exec(`
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL) {
+  console.error('DATABASE_URL is not set. Use your Supabase connection string (Project Settings → Database → Session pooler).');
+  process.exit(1);
+}
+
+const isLocal = /@(localhost|127\.0\.0\.1|postgres|db)(:|\/)/.test(DATABASE_URL);
+const pool = new Pool({
+  connectionString: DATABASE_URL,
+  // Supabase requires TLS; its pooler certificate is not in Node's default CA list.
+  ssl: isLocal || process.env.PGSSLMODE === 'disable' ? false : { rejectUnauthorized: false },
+  max: Number(process.env.PG_POOL_MAX) || 5,
+  idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 10_000,
+  application_name: 'poornhwa',
+});
+pool.on('error', (err) => console.error('Postgres pool error:', err.message));
+
+const q = (text, params) => pool.query(text, params);
+const one = async (text, params) => (await pool.query(text, params)).rows[0] || null;
+const all = async (text, params) => (await pool.query(text, params)).rows;
+
+async function tx(fn) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const r = await fn(client);
+    await client.query('COMMIT');
+    return r;
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS settings (
+  key text PRIMARY KEY,
+  value text NOT NULL
+);
+
+-- Every stored image. Bytes live in Telegram (or on local disk in development).
+CREATE TABLE IF NOT EXISTS media (
+  id text PRIMARY KEY,
+  driver text NOT NULL,
+  tg_file_id text,
+  tg_message_id bigint,
+  local_path text,
+  mime text NOT NULL,
+  size integer,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
 
 CREATE TABLE IF NOT EXISTS series (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  slug TEXT UNIQUE NOT NULL,
-  title TEXT NOT NULL,
-  author TEXT DEFAULT '',
-  description TEXT DEFAULT '',
-  status TEXT DEFAULT 'ongoing',
-  cover TEXT,
-  views INTEGER DEFAULT 0,
-  created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now'))
+  id serial PRIMARY KEY,
+  slug text UNIQUE NOT NULL,
+  title text NOT NULL,
+  author text NOT NULL DEFAULT '',
+  description text NOT NULL DEFAULT '',
+  status text NOT NULL DEFAULT 'ongoing',
+  cover text REFERENCES media(id) ON DELETE SET NULL,
+  views integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS tags (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT UNIQUE NOT NULL
+  id serial PRIMARY KEY,
+  name text UNIQUE NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS series_tags (
-  series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
-  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  series_id integer NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  tag_id integer NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
   PRIMARY KEY (series_id, tag_id)
 );
 
 CREATE TABLE IF NOT EXISTS chapters (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
-  number REAL NOT NULL,
-  title TEXT DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now')),
+  id serial PRIMARY KEY,
+  series_id integer NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  number double precision NOT NULL,
+  title text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (series_id, number)
 );
 
 CREATE TABLE IF NOT EXISTS pages (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  chapter_id INTEGER NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
-  idx INTEGER NOT NULL,
-  file TEXT NOT NULL
+  id serial PRIMARY KEY,
+  chapter_id integer NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+  idx integer NOT NULL,
+  file text NOT NULL REFERENCES media(id)
 );
 
 CREATE TABLE IF NOT EXISTS reports (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  series_id INTEGER REFERENCES series(id) ON DELETE SET NULL,
-  chapter_id INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
-  reason TEXT NOT NULL,
-  details TEXT DEFAULT '',
-  resolved INTEGER DEFAULT 0,
-  created_at TEXT DEFAULT (datetime('now'))
+  id serial PRIMARY KEY,
+  series_id integer REFERENCES series(id) ON DELETE SET NULL,
+  chapter_id integer REFERENCES chapters(id) ON DELETE SET NULL,
+  reason text NOT NULL,
+  details text NOT NULL DEFAULT '',
+  resolved boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_chapters_series ON chapters(series_id, number);
 CREATE INDEX IF NOT EXISTS idx_pages_chapter ON pages(chapter_id, idx);
-`);
+CREATE INDEX IF NOT EXISTS idx_pages_file ON pages(file);
+CREATE INDEX IF NOT EXISTS idx_series_updated ON series(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reports_open ON reports(resolved, created_at DESC);
+`;
 
-function tx(fn) {
-  db.exec('BEGIN');
-  try {
-    const r = fn();
-    db.exec('COMMIT');
-    return r;
-  } catch (e) {
-    db.exec('ROLLBACK');
-    throw e;
-  }
+async function migrate() {
+  // Serialise migrations if several instances start at once.
+  await tx(async (c) => {
+    await c.query('SELECT pg_advisory_xact_lock(727274)');
+    await c.query(SCHEMA);
+  });
 }
 
-function setTags(seriesId, tagNames) {
-  db.prepare('DELETE FROM series_tags WHERE series_id = ?').run(seriesId);
-  const ins = db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)');
-  const get = db.prepare('SELECT id FROM tags WHERE name = ?');
-  const link = db.prepare('INSERT OR IGNORE INTO series_tags (series_id, tag_id) VALUES (?, ?)');
-  for (const raw of tagNames) {
-    const name = raw.trim().toLowerCase();
-    if (!name) continue;
-    ins.run(name);
-    link.run(seriesId, get.get(name).id);
-  }
+// Cookie-signing secret: SESSION_SECRET if set, otherwise one generated once and kept in the database,
+// so logins survive restarts on hosts with throwaway disks (like Render's free tier).
+async function sessionSecret() {
+  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+  await q(`INSERT INTO settings (key, value) VALUES ('session_secret', $1) ON CONFLICT (key) DO NOTHING`,
+    [crypto.randomBytes(32).toString('hex')]);
+  return (await one(`SELECT value FROM settings WHERE key = 'session_secret'`)).value;
 }
 
-function tagsFor(seriesId) {
-  return db.prepare(`SELECT t.name FROM tags t JOIN series_tags st ON st.tag_id = t.id
-    WHERE st.series_id = ? ORDER BY t.name`).all(seriesId).map(r => r.name);
+async function setTags(client, seriesId, tagNames) {
+  const names = [...new Set(tagNames.map((t) => t.trim().toLowerCase()).filter(Boolean))].slice(0, 30);
+  await client.query('DELETE FROM series_tags WHERE series_id = $1', [seriesId]);
+  if (!names.length) return;
+  await client.query('INSERT INTO tags (name) SELECT unnest($1::text[]) ON CONFLICT (name) DO NOTHING', [names]);
+  await client.query('INSERT INTO series_tags (series_id, tag_id) SELECT $1, id FROM tags WHERE name = ANY($2::text[])', [seriesId, names]);
 }
 
-function listSeries({ q = '', tag = '', sort = 'updated' } = {}) {
+const SERIES_COLS = `s.*,
+  (SELECT count(*)::int FROM chapters c WHERE c.series_id = s.id) AS chapter_count,
+  (SELECT max(number) FROM chapters c WHERE c.series_id = s.id) AS latest_chapter,
+  coalesce((SELECT array_agg(t.name ORDER BY t.name) FROM tags t JOIN series_tags st ON st.tag_id = t.id WHERE st.series_id = s.id), '{}') AS tags`;
+
+const likeEscape = (v) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+async function listSeries({ q: search = '', tag = '', sort = 'updated', limit = 500 } = {}) {
   const order = {
     updated: 's.updated_at DESC',
-    title: 's.title COLLATE NOCASE ASC',
-    popular: 's.views DESC',
+    title: 'lower(s.title) ASC',
+    popular: 's.views DESC, s.updated_at DESC',
     new: 's.created_at DESC',
   }[sort] || 's.updated_at DESC';
   const where = [];
   const params = [];
-  if (q) {
-    where.push('(s.title LIKE ? OR s.author LIKE ? OR s.description LIKE ?)');
-    params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+  if (search) {
+    params.push(`%${likeEscape(search)}%`);
+    where.push(`(s.title ILIKE $${params.length} OR s.author ILIKE $${params.length} OR s.description ILIKE $${params.length})`);
   }
   if (tag) {
-    where.push(`s.id IN (SELECT st.series_id FROM series_tags st JOIN tags t ON t.id = st.tag_id WHERE t.name = ?)`);
     params.push(tag.toLowerCase());
+    where.push(`s.id IN (SELECT st.series_id FROM series_tags st JOIN tags t ON t.id = st.tag_id WHERE t.name = $${params.length})`);
   }
-  const rows = db.prepare(`
-    SELECT s.*, (SELECT COUNT(*) FROM chapters c WHERE c.series_id = s.id) AS chapter_count,
-      (SELECT MAX(number) FROM chapters c WHERE c.series_id = s.id) AS latest_chapter
-    FROM series s ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-    ORDER BY ${order}`).all(...params);
-  return rows.map(r => ({ ...r, tags: tagsFor(r.id) }));
+  params.push(limit);
+  return all(`SELECT ${SERIES_COLS} FROM series s ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+    ORDER BY ${order} LIMIT $${params.length}`, params);
 }
 
-function allTags() {
-  return db.prepare(`SELECT t.name, COUNT(st.series_id) AS n FROM tags t
-    JOIN series_tags st ON st.tag_id = t.id GROUP BY t.id ORDER BY n DESC, t.name`).all();
-}
+const allTags = () => all(`SELECT t.name, count(st.series_id)::int AS n FROM tags t
+  JOIN series_tags st ON st.tag_id = t.id GROUP BY t.id ORDER BY n DESC, t.name`);
 
-function getSeries(slug) {
-  const s = db.prepare('SELECT * FROM series WHERE slug = ?').get(slug);
+async function getSeries(slug) {
+  const s = await one(`SELECT ${SERIES_COLS} FROM series s WHERE s.slug = $1`, [slug]);
   if (!s) return null;
-  s.tags = tagsFor(s.id);
-  s.chapters = db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM pages p WHERE p.chapter_id = c.id) AS page_count
-    FROM chapters c WHERE series_id = ? ORDER BY number DESC`).all(s.id);
+  s.chapters = await all(`SELECT c.*, (SELECT count(*)::int FROM pages p WHERE p.chapter_id = c.id) AS page_count
+    FROM chapters c WHERE series_id = $1 ORDER BY number DESC`, [s.id]);
   return s;
 }
 
-function getChapter(seriesId, number) {
-  const c = db.prepare('SELECT * FROM chapters WHERE series_id = ? AND number = ?').get(seriesId, number);
+async function getChapter(seriesId, number) {
+  const c = await one('SELECT * FROM chapters WHERE series_id = $1 AND number = $2', [seriesId, number]);
   if (!c) return null;
-  c.pages = db.prepare('SELECT * FROM pages WHERE chapter_id = ? ORDER BY idx').all(c.id);
-  c.prev = db.prepare('SELECT number FROM chapters WHERE series_id = ? AND number < ? ORDER BY number DESC LIMIT 1').get(seriesId, number) || null;
-  c.next = db.prepare('SELECT number FROM chapters WHERE series_id = ? AND number > ? ORDER BY number ASC LIMIT 1').get(seriesId, number) || null;
-  return c;
+  const [pages, prev, next] = await Promise.all([
+    all('SELECT * FROM pages WHERE chapter_id = $1 ORDER BY idx', [c.id]),
+    one('SELECT number FROM chapters WHERE series_id = $1 AND number < $2 ORDER BY number DESC LIMIT 1', [seriesId, number]),
+    one('SELECT number FROM chapters WHERE series_id = $1 AND number > $2 ORDER BY number ASC LIMIT 1', [seriesId, number]),
+  ]);
+  return Object.assign(c, { pages, prev, next });
 }
 
-module.exports = { db, tx, setTags, tagsFor, listSeries, allTags, getSeries, getChapter };
+module.exports = { pool, q, one, all, tx, migrate, sessionSecret, setTags, listSeries, allTags, getSeries, getChapter };

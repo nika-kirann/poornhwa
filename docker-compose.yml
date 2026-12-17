@@ -1,0 +1,29 @@
+# Local development: a Postgres container plus the app (images stored on local disk unless
+# TELEGRAM_* are set in .env).  Run: docker compose up --build
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      retries: 10
+  app:
+    build: .
+    ports:
+      - "3000:10000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres
+      NODE_ENV: development
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  pgdata:
