@@ -152,20 +152,40 @@ app.get('/', (req, res) => {
   const q = String(req.query.q || '').slice(0, 100);
   const tag = String(req.query.tag || '').slice(0, 50);
   const sort = String(req.query.sort || 'updated');
-  res.send(views.home({ series: listSeries({ q, tag, sort }), tags: allTags(), q, tag, sort, admin: !!req.admin }));
+  const series = listSeries({ q, tag, sort });
+  const browsing = !!(q || tag);
+  const withChapters = browsing ? [] : listSeries({ sort: 'popular' }).filter((s) => s.chapter_count > 0);
+  res.send(views.home({
+    series, tags: allTags(), q, tag, sort, admin: !!req.admin,
+    featured: withChapters.slice(0, 5),
+    trending: withChapters.slice(0, 10),
+    fresh: browsing ? [] : listSeries({ sort: 'new' }).filter((s) => s.chapter_count > 0).slice(0, 10),
+  }));
+});
+
+// Picks a random series with at least one chapter.
+app.get('/random', (req, res) => {
+  const r = db.prepare('SELECT slug FROM series s WHERE EXISTS (SELECT 1 FROM chapters c WHERE c.series_id = s.id) ORDER BY RANDOM() LIMIT 1').get();
+  res.redirect(r ? `/series/${r.slug}` : '/');
 });
 
 app.get('/library', (req, res) => res.send(views.libraryPage({ admin: !!req.admin })));
 app.get('/policy', (req, res) => res.send(views.policy({ admin: !!req.admin, contact: CONTACT_EMAIL })));
 
-// Small JSON API used by the library page for favourites/history.
-app.get('/api/series', (req, res) => {
+// Card HTML for the library page (favourites are kept in the browser).
+app.get('/partials/cards', (req, res) => {
   const slugs = String(req.query.slugs || '').split(',').filter(Boolean).slice(0, 200);
-  if (!slugs.length) return res.json([]);
-  const rows = db.prepare(`SELECT slug, title, cover, status, updated_at,
-      (SELECT MAX(number) FROM chapters c WHERE c.series_id = s.id) AS latest_chapter
-    FROM series s WHERE slug IN (${slugs.map(() => '?').join(',')})`).all(...slugs);
-  res.json(rows);
+  const bySlug = new Map(listSeries().map((s) => [s.slug, s]));
+  res.type('html').send(slugs.map((sl) => bySlug.get(sl)).filter(Boolean).map(views.seriesCard).join(''));
+});
+
+// Live search suggestions for the header search box.
+app.get('/api/search', (req, res) => {
+  const q = String(req.query.q || '').trim().slice(0, 100);
+  if (q.length < 2) return res.json([]);
+  res.json(listSeries({ q, sort: 'popular' }).slice(0, 6).map((s) => ({
+    slug: s.slug, title: s.title, cover: s.cover, author: s.author, tags: s.tags.slice(0, 3), latest: s.latest_chapter,
+  })));
 });
 
 app.get('/series/:slug', (req, res, next) => {
@@ -173,7 +193,11 @@ app.get('/series/:slug', (req, res, next) => {
   if (!s) return next();
   db.prepare('UPDATE series SET views = views + 1 WHERE id = ?').run(s.id);
   s.views += 1;
-  res.send(views.seriesPage({ s, admin: !!req.admin }));
+  const related = s.tags.length ? listSeries({ sort: 'popular' })
+    .filter((x) => x.id !== s.id && x.tags.some((t) => s.tags.includes(t)))
+    .sort((a, b) => b.tags.filter((t) => s.tags.includes(t)).length - a.tags.filter((t) => s.tags.includes(t)).length)
+    .slice(0, 8) : [];
+  res.send(views.seriesPage({ s, related, admin: !!req.admin }));
 });
 
 app.get('/series/:slug/:num', (req, res, next) => {
@@ -192,6 +216,7 @@ app.post('/report', (req, res) => {
   const cid = Number(req.body.chapter_id) || null;
   db.prepare('INSERT INTO reports (series_id, chapter_id, reason, details) VALUES (?, ?, ?, ?)')
     .run(sid, cid, reason, String(req.body.details || '').slice(0, 2000));
+  if (req.get('accept')?.includes('application/json')) return res.json({ ok: true });
   res.send(views.message({ title: 'Report received', text: 'Thanks. A moderator will review it.', link: safeBack(req.body.back), admin: !!req.admin }));
 });
 

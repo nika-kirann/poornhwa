@@ -7,12 +7,29 @@ through an admin panel, and readers get a webtoon-style reader behind an 18+ age
 
 - **Age gate:** every page and image needs an 18+ confirmation (a signed cookie that lasts 30 days).
   Images under `/media` return 403 without it, so they can't be hotlinked around the gate.
-- **Library:** search, tag filters, and sorting by updated, popular, new or A–Z.
+- **Look and feel:** a dark, black-cherry and crimson theme with Playfair Display and Inter (bundled
+  locally under the SIL Open Font License), soft drifting light, film grain, and glass panels. It
+  respects `prefers-reduced-motion`.
+- **Home page:**
+  - an auto-rotating carousel of the most-read series; hovering pauses it, and you can swipe it on phones
+  - a "Trending" row with big ranking numbers, a "Fresh & new" row, and "Pick up where you left off"
+  - cards tilt toward the cursor and reveal a description, tags and a Read button on hover
+  - a heart on every card, with a burst animation and a saved-count badge in the header
+- **Search:** live suggestions as you type, with arrow-key navigation. Press `/` to focus it. The full
+  results page filters by tag and sorts by updated, popular, new or A–Z.
+- **Surprise me:** `/random` opens a random series.
+- **Discreet mode:** blurs every cover until you hover it, and stays on between visits. Pressing `Esc`
+  twice leaves the site at once (it replaces the page, so Back doesn't return to it).
+- **Series page:** a blurred cover backdrop, stats, a chapter filter, a sort toggle, read and current
+  chapter markers, NEW badges, and an "If you liked this…" row matched by tags.
 - **Reader:**
-  - vertical scroll mode, or paged mode where you click or tap the left or right side of a page
-  - fit-width or wide toggle, plus a progress bar and a top bar that hides as you scroll
-  - keyboard: `←` `→` change chapter (or page, in paged mode), `M` switches mode, `F` switches width
-  - remembers where you stopped in each chapter
+  - vertical scroll mode, or paged mode where you click, tap or swipe the sides of a page
+  - zoom buttons, fullscreen, and a page counter
+  - the top bar hides as you scroll down; tap a page to bring it back
+  - the end-of-chapter screen has a "Loved it" heart, and moves to the next chapter after a 6-second
+    countdown unless you choose "Stay here"
+  - it preloads the next chapter and remembers where you stopped
+  - keyboard: `←` `→` change chapter (or page, in paged mode), `M` switches mode, `F` is fullscreen, `+` `−` zoom
 - **My library:** favourites and reading history, kept in the reader's browser. No accounts needed.
 - **Admin panel:** create and edit series, upload a chapter by selecting all its page images at once
   (they're ordered by filename: `001.jpg`, `002.jpg`…), and delete chapters or series.
@@ -33,7 +50,7 @@ npm install
 ```
 
 ```bash
-npm run seed            # optional: adds 3 demo series made of placeholder panels
+npm run seed            # optional: adds 6 demo series made of abstract placeholder art
 ```
 
 ```bash
@@ -62,7 +79,7 @@ src/server.js        routes, age gate, admin auth, uploads
 src/db.js            SQLite schema and queries
 src/views.js         public page templates
 src/admin-views.js   admin templates
-public/              CSS and the reader/library script
+public/              CSS, fonts, and the site script (pre.js applies discreet mode before first paint)
 scripts/seed.js      demo data
 ```
 
