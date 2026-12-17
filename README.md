@@ -42,8 +42,21 @@ Render's free tier, with data in Supabase and images in a private Telegram chann
   - it preloads the next chapter and remembers where you stopped
   - keyboard: `←` `→` change chapter (or page, in paged mode), `M` switches mode, `F` is fullscreen, `+` `−` zoom
 - **My library:** favourites and reading history, kept in the reader's browser. No accounts needed.
-- **Admin panel:** create and edit series, upload a chapter by selecting all its page images at once
-  (they're ordered by filename: `001.jpg`, `002.jpg`…), and delete chapters or series.
+- **Admin panel ("Backstage" at `/admin`):**
+  - a sidebar layout that turns into a top bar on phones
+  - a dashboard with totals (series, chapters, pages, views, open reports), a 14-day uploads chart,
+    the most-read series, recent chapters, a "needs attention" list (no cover or no chapters), and
+    image-storage health with a **Check again** button
+  - a series list you can filter by text and by status, plus a ★ to **pin** a series to the front of
+    the home page carousel
+  - series editing with a live cover preview, tag chips, and a description counter
+  - chapter upload by drag and drop, with page thumbnails in filename order (`001.jpg`, `002.jpg`…).
+    You can remove pages before sending, and files that are too big get a warning. A progress bar
+    shows the upload, and errors appear without leaving the page.
+  - renumbering or retitling a chapter in place
+  - deleting a series only after you type its title
+  - a report queue with Open, Resolved and All tabs; urgent reports come first, and resolved ones can
+    be reopened
 - **Moderation:** a Report button on every series and chapter, and a report queue in the admin panel
   that lists suspected-minor reports first. Creating a series requires confirming that all characters
   are adults and that you have the rights to publish the work.
@@ -174,7 +187,7 @@ src/server.js        routes, age gate, admin auth, uploads, /healthz
 src/db.js            Postgres schema and queries
 src/storage.js       image storage: Telegram channel, or local disk in development
 src/views.js         public page templates
-src/admin-views.js   admin templates
+src/admin-views.js   admin templates (public/js/admin.js drives the admin pages)
 src/mascot.js        Scarlet, the SVG hostess (shared by the widget, age gate and reader)
 public/              CSS, fonts, and the site script (pre.js applies discreet mode before first paint)
 scripts/seed.js      demo data

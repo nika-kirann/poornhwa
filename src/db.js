@@ -128,6 +128,10 @@ CREATE INDEX IF NOT EXISTS idx_pages_chapter ON pages(chapter_id, idx);
 CREATE INDEX IF NOT EXISTS idx_pages_file ON pages(file);
 CREATE INDEX IF NOT EXISTS idx_series_updated ON series(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reports_open ON reports(resolved, created_at DESC);
+
+-- Added later: safe to re-run on existing databases.
+ALTER TABLE series ADD COLUMN IF NOT EXISTS featured boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at);
 `;
 
 async function migrate() {
@@ -170,6 +174,7 @@ async function listSeries({ q: search = '', tag = '', sort = 'updated', limit = 
     title: 'lower(s.title) ASC',
     popular: 's.views DESC, s.updated_at DESC',
     new: 's.created_at DESC',
+    featured: 's.featured DESC, s.views DESC, s.updated_at DESC',
   }[sort] || 's.updated_at DESC';
   const where = [];
   const params = [];
@@ -208,4 +213,35 @@ async function getChapter(seriesId, number) {
   return Object.assign(c, { pages, prev, next });
 }
 
-module.exports = { SCHEMA, pool, q, one, all, tx, migrate, sessionSecret, setTags, listSeries, allTags, getSeries, getChapter };
+// Numbers for the admin dashboard.
+async function adminStats() {
+  const [totals, daily, recent, top] = await Promise.all([
+    one(`SELECT
+      (SELECT count(*)::int FROM series) AS series,
+      (SELECT count(*)::int FROM series WHERE featured) AS featured,
+      (SELECT count(*)::int FROM chapters) AS chapters,
+      (SELECT count(*)::int FROM pages) AS pages,
+      (SELECT coalesce(sum(views), 0)::bigint FROM series) AS views,
+      (SELECT count(*)::int FROM reports WHERE NOT resolved) AS open_reports,
+      (SELECT count(*)::int FROM reports WHERE NOT resolved AND reason = 'minor') AS urgent_reports,
+      (SELECT count(*)::int FROM media) AS files,
+      (SELECT coalesce(sum(size), 0)::bigint FROM media) AS bytes`),
+    // Images stored per day for the last 14 days (zero-filled).
+    all(`SELECT to_char(d, 'YYYY-MM-DD') AS day, count(m.id)::int AS n
+      FROM generate_series(date_trunc('day', now()) - interval '13 days', date_trunc('day', now()), interval '1 day') AS d
+      LEFT JOIN media m ON m.created_at >= d AND m.created_at < d + interval '1 day'
+      GROUP BY d ORDER BY d`),
+    all(`SELECT c.id, c.number, c.title, c.created_at, s.slug, s.title AS series_title, s.cover,
+        (SELECT count(*)::int FROM pages p WHERE p.chapter_id = c.id) AS page_count
+      FROM chapters c JOIN series s ON s.id = c.series_id ORDER BY c.created_at DESC LIMIT 6`),
+    all(`SELECT slug, title, cover, views FROM series ORDER BY views DESC, title LIMIT 6`),
+  ]);
+  const attention = await all(`SELECT slug, title,
+      NOT EXISTS (SELECT 1 FROM chapters c WHERE c.series_id = s.id) AS no_chapters,
+      cover IS NULL AS no_cover
+    FROM series s WHERE cover IS NULL OR NOT EXISTS (SELECT 1 FROM chapters c WHERE c.series_id = s.id)
+    ORDER BY updated_at DESC LIMIT 8`);
+  return { totals, daily, recent, top, attention };
+}
+
+module.exports = { SCHEMA, pool, q, one, all, tx, migrate, sessionSecret, setTags, listSeries, allTags, getSeries, getChapter, adminStats };

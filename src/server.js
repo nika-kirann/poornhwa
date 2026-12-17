@@ -126,7 +126,7 @@ app.use((req, res, next) => {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'same-origin',
     'X-Frame-Options': 'DENY',
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'",
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'",
   });
   if (IS_PROD) res.set('Strict-Transport-Security', 'max-age=31536000');
   next();
@@ -160,16 +160,20 @@ app.get('/', async (req, res) => {
   const tag = String(req.query.tag || '').slice(0, 50);
   const sort = String(req.query.sort || 'updated');
   const browsing = !!(q || tag);
-  const [series, tags, popular, fresh] = await Promise.all([
+  const [series, tags, popular, fresh, pinned] = await Promise.all([
     db.listSeries({ q, tag, sort }),
     db.allTags(),
     browsing ? [] : db.listSeries({ sort: 'popular', limit: 40 }),
     browsing ? [] : db.listSeries({ sort: 'new', limit: 40 }),
+    browsing ? [] : db.listSeries({ sort: 'featured', limit: 5 }),
   ]);
   const withChapters = popular.filter((s) => s.chapter_count > 0);
+  // Pinned series lead the carousel; the most-read fill the rest.
+  const hero = pinned.filter((s) => s.featured && s.chapter_count > 0);
+  for (const s of withChapters) if (hero.length < 5 && !hero.some((h) => h.id === s.id)) hero.push(s);
   res.send(views.home({
     series, tags, q, tag, sort, admin: !!req.admin,
-    featured: withChapters.slice(0, 5),
+    featured: hero,
     trending: withChapters.slice(0, 10),
     fresh: fresh.filter((s) => s.chapter_count > 0).slice(0, 10),
   }));
@@ -267,11 +271,25 @@ function requireAdmin(req, res, next) {
 function checkCsrf(req, res, next) {
   const t = String(req.body?.csrf || '');
   const ok = t.length === req.admin.csrf.length && crypto.timingSafeEqual(Buffer.from(t), Buffer.from(req.admin.csrf));
-  if (!ok) { cleanupTmp(req); return res.status(403).send(views.message({ title: 'Session expired', text: 'Reload the page and try again.', link: '/admin', admin: true })); }
+  if (!ok) {
+    cleanupTmp(req);
+    if (String(req.get('accept') || '').includes('application/json')) return res.status(403).json({ error: 'Your session expired. Reload the page and try again.' });
+    return res.status(403).send(views.message({ title: 'Session expired', text: 'Reload the page and try again.', link: '/admin', admin: true }));
+  }
   next();
 }
 
 app.use('/admin', requireAdmin);
+
+const wantsJson = (req) => String(req.get('accept') || '').includes('application/json');
+const MAX_FILE_MB = Math.round(storage.MAX_FILE_BYTES / 1048576);
+const okCode = (v) => String(v || '').replace(/[^a-z-]/g, '').slice(0, 30);
+
+// Shared bits every admin page needs (CSRF token and the open-reports badge).
+async function adminCtx(req) {
+  const r = await db.one('SELECT count(*)::int AS n FROM reports WHERE NOT resolved');
+  return { csrf: req.admin.csrf, openReports: r.n };
+}
 
 app.post('/admin/logout', checkCsrf, (req, res) => {
   setCookie(res, ADMIN_COOKIE, '', { maxAge: 0, sameSite: 'Strict' });
@@ -279,18 +297,25 @@ app.post('/admin/logout', checkCsrf, (req, res) => {
 });
 
 app.get('/admin', async (req, res) => {
-  const [series, open] = await Promise.all([
-    db.listSeries({ sort: 'updated' }),
-    db.one('SELECT count(*)::int AS n FROM reports WHERE NOT resolved'),
-  ]);
-  res.send(adminViews.dashboard({ series, openReports: open.n, csrf: req.admin.csrf, storage: storageStatus }));
+  const [ctx, stats] = await Promise.all([adminCtx(req), db.adminStats()]);
+  res.send(adminViews.dashboard({ ctx, stats, storage: storageStatus, storageDriver: storage.DRIVER, notice: okCode(req.query.ok) }));
 });
 
-app.get('/admin/series/new', (req, res) => res.send(adminViews.newSeries({ csrf: req.admin.csrf })));
+app.post('/admin/storage/check', checkCsrf, async (req, res) => {
+  try { storageStatus = await storage.check(); } catch (e) { storageStatus = `NOT WORKING: ${e.message}`; }
+  res.redirect('/admin?ok=storage');
+});
+
+app.get('/admin/series', async (req, res) => {
+  const [ctx, series] = await Promise.all([adminCtx(req), db.listSeries({ sort: 'updated' })]);
+  res.send(adminViews.seriesList({ ctx, series, notice: okCode(req.query.ok) }));
+});
+
+app.get('/admin/series/new', async (req, res) => res.send(adminViews.newSeries({ ctx: await adminCtx(req) })));
 app.post('/admin/series/new', upload.single('cover'), checkCsrf, async (req, res) => {
   const b = req.body;
   const values = { title: b.title, author: b.author, description: b.description, tags: String(b.tags || '').split(','), status: b.status };
-  const fail = (error) => { cleanupTmp(req); res.status(400).send(adminViews.newSeries({ csrf: req.admin.csrf, error, values })); };
+  const fail = async (error) => { cleanupTmp(req); res.status(400).send(adminViews.newSeries({ ctx: await adminCtx(req), error, values })); };
   if (!String(b.title || '').trim()) return fail('Title is required.');
   if (b.attest !== '1') return fail('You must confirm that all characters are adults and that you have the rights to publish this work.');
   let cover = null;
@@ -302,25 +327,29 @@ app.post('/admin/series/new', upload.single('cover'), checkCsrf, async (req, res
         adminViews.STATUSES.includes(b.status) ? b.status : 'ongoing', cover]);
     await db.setTags(c, rows[0].id, values.tags);
   });
-  res.redirect(`/admin/series/${slug}`);
+  res.redirect(`/admin/series/${slug}?ok=created`);
 });
+
+async function renderEdit(req, res, s, { status = 200, error = '', notice = '' } = {}) {
+  res.status(status).send(adminViews.editSeries({ ctx: await adminCtx(req), s, error, notice, maxFileMb: MAX_FILE_MB }));
+}
 
 app.get('/admin/series/:slug', async (req, res, next) => {
   const s = await db.getSeries(req.params.slug);
   if (!s) return next();
-  res.send(adminViews.editSeries({ s, csrf: req.admin.csrf, notice: req.query.ok ? 'Saved.' : '' }));
+  await renderEdit(req, res, s, { notice: okCode(req.query.ok), error: String(req.query.error || '').slice(0, 300) });
 });
 
 app.post('/admin/series/:slug', upload.single('cover'), checkCsrf, async (req, res, next) => {
   const s = await db.getSeries(req.params.slug);
   if (!s) { cleanupTmp(req); return next(); }
   const b = req.body;
-  if (!String(b.title || '').trim()) { cleanupTmp(req); return res.status(400).send(adminViews.editSeries({ s, csrf: req.admin.csrf, error: 'Title is required.' })); }
+  if (!String(b.title || '').trim()) { cleanupTmp(req); return renderEdit(req, res, s, { status: 400, error: 'Title is required.' }); }
   let cover = s.cover;
   if (req.file) {
     try { cover = await storage.put(checkImages([req.file])[0]); } catch (e) {
       cleanupTmp(req);
-      return res.status(400).send(adminViews.editSeries({ s, csrf: req.admin.csrf, error: e.message }));
+      return renderEdit(req, res, s, { status: 400, error: e.message });
     }
   }
   await db.tx(async (c) => {
@@ -330,13 +359,24 @@ app.post('/admin/series/:slug', upload.single('cover'), checkCsrf, async (req, r
     await db.setTags(c, s.id, String(b.tags || '').split(','));
   });
   if (cover !== s.cover) await storage.remove([s.cover]);
-  res.redirect(`/admin/series/${s.slug}?ok=1`);
+  res.redirect(`/admin/series/${s.slug}?ok=saved`);
+});
+
+app.post('/admin/series/:slug/feature', checkCsrf, async (req, res, next) => {
+  const r = await db.one('UPDATE series SET featured = NOT featured WHERE slug = $1 RETURNING slug, featured', [req.params.slug]);
+  if (!r) return next();
+  const ok = r.featured ? 'featured' : 'unfeatured';
+  res.redirect(req.body.back === 'list' ? `/admin/series?ok=${ok}` : `/admin/series/${r.slug}?ok=${ok}`);
 });
 
 app.post('/admin/series/:slug/chapters', upload.array('pages', 1000), checkCsrf, async (req, res, next) => {
   const s = await db.getSeries(req.params.slug);
   if (!s) { cleanupTmp(req); return next(); }
-  const fail = (error) => { cleanupTmp(req); res.status(400).send(adminViews.editSeries({ s, csrf: req.admin.csrf, error })); };
+  const fail = (error) => {
+    cleanupTmp(req);
+    if (wantsJson(req)) return res.status(400).json({ error });
+    return renderEdit(req, res, s, { status: 400, error });
+  };
   const number = Number(req.body.number);
   if (!Number.isFinite(number) || number < 0) return fail('Enter a valid chapter number.');
   if (s.chapters.some((c) => c.number === number)) return fail(`Chapter ${number} already exists. Delete it first to replace it.`);
@@ -351,7 +391,7 @@ app.post('/admin/series/:slug/chapters', upload.array('pages', 1000), checkCsrf,
   try {
     await db.tx(async (c) => {
       const { rows } = await c.query('INSERT INTO chapters (series_id, number, title) VALUES ($1, $2, $3) RETURNING id',
-        [s.id, number, String(req.body.title || '').trim()]);
+        [s.id, number, String(req.body.title || '').trim().slice(0, 200)]);
       await c.query('INSERT INTO pages (chapter_id, idx, file) SELECT $1, i - 1, f FROM unnest($2::text[]) WITH ORDINALITY AS t(f, i)', [rows[0].id, ids]);
       await c.query('UPDATE series SET updated_at = now() WHERE id = $1', [s.id]);
     });
@@ -359,37 +399,63 @@ app.post('/admin/series/:slug/chapters', upload.array('pages', 1000), checkCsrf,
     await storage.remove(ids);
     throw e;
   }
-  res.redirect(`/admin/series/${s.slug}?ok=1`);
+  const redirect = `/admin/series/${s.slug}?ok=uploaded`;
+  if (wantsJson(req)) return res.json({ ok: true, redirect, pages: ids.length });
+  res.redirect(redirect);
+});
+
+app.post('/admin/chapters/:id', checkCsrf, async (req, res, next) => {
+  const c = await db.one('SELECT c.id, c.series_id, s.slug FROM chapters c JOIN series s ON s.id = c.series_id WHERE c.id = $1', [Number(req.params.id) || 0]);
+  if (!c) return next();
+  const number = Number(req.body.number);
+  const back = (q) => res.redirect(`/admin/series/${c.slug}?${q}`);
+  if (!Number.isFinite(number) || number < 0) return back(`error=${encodeURIComponent('Enter a valid chapter number.')}`);
+  const clash = await db.one('SELECT 1 FROM chapters WHERE series_id = $1 AND number = $2 AND id <> $3', [c.series_id, number, c.id]);
+  if (clash) return back(`error=${encodeURIComponent(`Chapter ${number} already exists.`)}`);
+  await db.q('UPDATE chapters SET number = $1, title = $2 WHERE id = $3', [number, String(req.body.title || '').trim().slice(0, 200), c.id]);
+  back('ok=chapter-saved');
 });
 
 app.post('/admin/chapters/:id/delete', checkCsrf, async (req, res, next) => {
-  const c = await db.one('SELECT c.id, s.slug FROM chapters c JOIN series s ON s.id = c.series_id WHERE c.id = $1', [Number(req.params.id)]);
+  const c = await db.one('SELECT c.id, s.slug FROM chapters c JOIN series s ON s.id = c.series_id WHERE c.id = $1', [Number(req.params.id) || 0]);
   if (!c) return next();
   const files = (await db.all('DELETE FROM pages WHERE chapter_id = $1 RETURNING file', [c.id])).map((r) => r.file);
   await db.q('DELETE FROM chapters WHERE id = $1', [c.id]);
   await storage.remove(files);
-  res.redirect(`/admin/series/${c.slug}?ok=1`);
+  res.redirect(`/admin/series/${c.slug}?ok=chapter-deleted`);
 });
 
 app.post('/admin/series/:slug/delete', checkCsrf, async (req, res, next) => {
-  const s = await db.one('SELECT id, cover FROM series WHERE slug = $1', [req.params.slug]);
+  const s = await db.one('SELECT id, slug, title, cover FROM series WHERE slug = $1', [req.params.slug]);
   if (!s) return next();
+  if (String(req.body.confirm || '').trim() !== s.title.trim()) {
+    return res.redirect(`/admin/series/${s.slug}?error=${encodeURIComponent('Type the series title exactly to delete it.')}`);
+  }
   const files = (await db.all(`DELETE FROM pages WHERE chapter_id IN (SELECT id FROM chapters WHERE series_id = $1) RETURNING file`, [s.id])).map((r) => r.file);
   await db.q('DELETE FROM series WHERE id = $1', [s.id]);
   await storage.remove([...files, s.cover]);
-  res.redirect('/admin');
+  res.redirect('/admin/series?ok=deleted');
 });
 
 app.get('/admin/reports', async (req, res) => {
-  const rows = await db.all(`SELECT r.*, s.slug, s.title, c.number AS chapter_number FROM reports r
-    LEFT JOIN series s ON s.id = r.series_id LEFT JOIN chapters c ON c.id = r.chapter_id
-    ORDER BY r.resolved ASC, (r.reason = 'minor') DESC, r.created_at DESC LIMIT 500`);
-  res.send(adminViews.reports({ rows, csrf: req.admin.csrf }));
+  const show = ['open', 'resolved', 'all'].includes(req.query.show) ? req.query.show : 'open';
+  const where = { open: 'WHERE NOT r.resolved', resolved: 'WHERE r.resolved', all: '' }[show];
+  const [ctx, rows, counts] = await Promise.all([
+    adminCtx(req),
+    db.all(`SELECT r.*, s.slug, s.title, c.number AS chapter_number FROM reports r
+      LEFT JOIN series s ON s.id = r.series_id LEFT JOIN chapters c ON c.id = r.chapter_id
+      ${where} ORDER BY r.resolved ASC, (r.reason = 'minor') DESC, r.created_at DESC LIMIT 500`),
+    db.one(`SELECT count(*) FILTER (WHERE NOT resolved)::int AS open, count(*) FILTER (WHERE resolved)::int AS resolved, count(*)::int AS all FROM reports`),
+  ]);
+  res.send(adminViews.reports({ ctx, rows, show, counts, notice: okCode(req.query.ok) }));
 });
-app.post('/admin/reports/:id/resolve', checkCsrf, async (req, res) => {
-  await db.q('UPDATE reports SET resolved = true WHERE id = $1', [Number(req.params.id)]);
-  res.redirect('/admin/reports');
-});
+for (const [action, value] of [['resolve', true], ['reopen', false]]) {
+  app.post(`/admin/reports/:id/${action}`, checkCsrf, async (req, res) => {
+    await db.q('UPDATE reports SET resolved = $1 WHERE id = $2', [value, Number(req.params.id) || 0]);
+    const show = ['open', 'resolved', 'all'].includes(req.body.show) ? req.body.show : 'open';
+    res.redirect(`/admin/reports?show=${show}&ok=${value ? 'resolved' : 'reopened'}`);
+  });
+}
 
 // ---------- errors ----------
 app.use((req, res) => res.status(404).send(views.message({ title: 'Not found', text: 'That page doesn’t exist.', admin: !!req.admin })));
@@ -402,6 +468,7 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   const text = isUpload
     ? (err.code === 'LIMIT_FILE_SIZE' ? `Each image must be under ${Math.round(storage.MAX_FILE_BYTES / 1048576)} MB.` : `Upload error: ${err.message}`)
     : 'Something went wrong. Please try again.';
+  if (String(req.get('accept') || '').includes('application/json')) return res.status(isUpload ? 400 : 500).json({ error: text });
   res.status(isUpload ? 400 : 500).send(views.message({ title: 'Error', text, admin: !!req.admin }));
 });
 

@@ -35,10 +35,23 @@ const ICONS = {
   palette: '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H17a4 4 0 0 0 4-4c0-4.4-4-8.2-9-8.2z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7" r="1.2"/><circle cx="15.5" cy="7.5" r="1.2"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  grid: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+  star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
+  external: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  logout: '<path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 17l5-5-5-5M15 12H3"/>',
+  database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+  check: '<path d="m5 12 5 5 9-10"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16M20 20v-4h-4"/>',
+  alert: '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/>',
 };
 const icon = (name, cls = '') => `<svg class="ic ic-${name} ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
-function layout({ title, body, bodyClass = '', admin = false, chrome = true }) {
+function layout({ title, body, bodyClass = '', admin = false, chrome = true, script = '' }) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -89,7 +102,7 @@ ${chrome ? `<footer class="footer">
 ${chrome ? mascotWidget() : ''}
 <div class="toasts" aria-live="polite"></div>
 <script src="/static/js/app.js" defer></script>
-</body>
+${script ? `<script src="/static/js/${esc(script)}" defer></script>\n` : ''}</body>
 </html>`;
 }
 
@@ -420,4 +433,4 @@ function message({ title, text, admin, link = '/' }) {
   return layout({ title, admin, body: `<article class="prose center"><h1>${esc(title)}</h1><p>${esc(text)}</p><p><a class="btn primary" href="${esc(link)}">Continue</a></p></article>` });
 }
 
-module.exports = { esc, fmtNum, icon, layout, ageGate, home, seriesCard, seriesPage, reader, libraryPage, policy, message, SITE };
+module.exports = { esc, fmtNum, compact, icon, layout, ageGate, home, seriesCard, seriesPage, reader, libraryPage, policy, message, SITE };
