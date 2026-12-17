@@ -5,7 +5,7 @@ services:
     runtime: docker
     plan: free
     # Pick the region closest to your Supabase project (oregon, ohio, virginia, frankfurt, singapore).
-    region: oregon
+    region: singapore
     healthCheckPath: /healthz
     autoDeploy: true
     envVars:
