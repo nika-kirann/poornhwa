@@ -138,6 +138,43 @@
     input.addEventListener('input', () => { btn.disabled = input.value.trim() !== input.dataset.confirmMatch.trim(); });
   });
 
+  // ---------- Telegram inbox: selection and merging ----------
+  const countSel = (form) => {
+    const boxes = $$('input[name="items"]', form);
+    const on = boxes.filter((b) => b.checked).length;
+    const c = $('[data-count]', form);
+    if (c) c.textContent = on === boxes.length ? String(on) : `${on} of ${boxes.length}`;
+    const t = $('[data-select-all]', form);
+    if (t) t.textContent = on ? 'Select none' : 'Select all';
+    // Renumber the ticked pages so the preview shows the final order.
+    let n = 0;
+    $$('[data-batch-thumbs] li', form).forEach((li) => {
+      const box = $('input', li);
+      li.classList.toggle('off', !box.checked);
+      $('b', li).textContent = box.checked ? ++n : '–';
+    });
+  };
+  $$('[data-batch]').forEach((form) => {
+    form.addEventListener('change', (e) => { if (e.target.name === 'items') countSel(form); });
+    $('[data-select-all]', form)?.addEventListener('click', () => {
+      const boxes = $$('input[name="items"]', form);
+      const anyOn = boxes.some((b) => b.checked);
+      boxes.forEach((b) => { b.checked = !anyOn; });
+      countSel(form);
+    });
+    $('[data-merge-next]', form)?.addEventListener('click', (e) => {
+      const next = form.nextElementSibling;
+      if (!next?.matches('[data-batch]')) return;
+      $('[data-batch-thumbs]', form).append(...$$('[data-batch-thumbs] li', next));
+      const caps = $('.captions', next);
+      if (caps) { const mine = $('.captions', form); if (mine) mine.append(...caps.children); }
+      // Keep this button only if there's still a batch after the one we absorbed.
+      if (!$('[data-merge-next]', next)) e.currentTarget.remove();
+      next.remove();
+      countSel(form);
+    });
+  });
+
   // ---------- chapter upload: drop zone, thumbnails, progress ----------
   const zone = $('[data-dropzone]');
   if (zone) {

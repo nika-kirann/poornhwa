@@ -9,6 +9,7 @@ const db = require('./db');
 const storage = require('./storage');
 const views = require('./views');
 const adminViews = require('./admin-views');
+const inbox = require('./telegram-inbox');
 
 const ROOT = path.join(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
@@ -140,6 +141,13 @@ app.post('/age-check', (req, res) => {
   if (req.body?.confirm !== 'yes') return res.redirect('/age-check');
   setCookie(res, AGE_COOKIE, sign('1'), { maxAge: 60 * 60 * 24 * 30 });
   res.redirect(safeBack(req.body.next));
+});
+
+// Telegram delivers the bot's updates here (Telegram import). Checked by a secret header, not the age gate.
+app.post(inbox.WEBHOOK_PATH, express.json({ limit: '1mb' }), async (req, res) => {
+  if (!inbox.verify(req.get('x-telegram-bot-api-secret-token'))) return res.status(401).end();
+  try { await inbox.handleUpdate(req.body || {}); } catch (e) { console.error(`Telegram update failed: ${e.message}`); }
+  res.json({ ok: true });
 });
 
 // Everything below needs the age confirmation, media included.
@@ -287,8 +295,9 @@ const okCode = (v) => String(v || '').replace(/[^a-z-]/g, '').slice(0, 30);
 
 // Shared bits every admin page needs (CSRF token and the open-reports badge).
 async function adminCtx(req) {
-  const r = await db.one('SELECT count(*)::int AS n FROM reports WHERE NOT resolved');
-  return { csrf: req.admin.csrf, openReports: r.n };
+  const r = await db.one(`SELECT (SELECT count(*)::int FROM reports WHERE NOT resolved) AS n,
+    (SELECT count(*)::int FROM tg_inbox WHERE status = 'new') AS inbox`);
+  return { csrf: req.admin.csrf, openReports: r.n, inbox: r.inbox };
 }
 
 app.post('/admin/logout', checkCsrf, (req, res) => {
@@ -457,6 +466,72 @@ for (const [action, value] of [['resolve', true], ['reopen', false]]) {
   });
 }
 
+// ---------- Telegram import ----------
+const listParam = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]);
+const backToInbox = (res, q) => res.redirect(`/admin/telegram?${q}`);
+
+app.get('/admin/telegram', async (req, res) => {
+  const [ctx, info, sources, data, counts] = await Promise.all([
+    adminCtx(req),
+    inbox.info(),
+    db.all('SELECT * FROM tg_sources ORDER BY (status = \'blocked\'), last_seen DESC LIMIT 200'),
+    inbox.batches('new'),
+    db.one(`SELECT count(*) FILTER (WHERE status = 'ignored')::int AS ignored, count(*) FILTER (WHERE status = 'used')::int AS used FROM tg_inbox`),
+  ]);
+  res.send(adminViews.telegram({ ctx, info, sources, ...data, counts, storageDriver: storage.DRIVER,
+    notice: okCode(req.query.ok), error: String(req.query.error || '').slice(0, 300) }));
+});
+
+app.post('/admin/telegram/reconnect', checkCsrf, async (req, res) => {
+  await inbox.connect();
+  backToInbox(res, 'ok=reconnected');
+});
+
+app.post('/admin/telegram/sources/:chatId', checkCsrf, async (req, res) => {
+  const status = ['allowed', 'blocked', 'pending'].includes(req.body.status) ? req.body.status : 'pending';
+  await db.q('UPDATE tg_sources SET status = $1 WHERE chat_id = $2', [status, Number(req.params.chatId) || 0]);
+  backToInbox(res, 'ok=source');
+});
+
+app.post('/admin/telegram/import', checkCsrf, async (req, res) => {
+  try {
+    const r = await inbox.importChapter({
+      seriesId: Number(req.body.series), number: Number(req.body.number), title: req.body.title, itemIds: listParam(req.body.items),
+    });
+    backToInbox(res, `ok=imported&slug=${encodeURIComponent(r.slug)}`);
+  } catch (e) {
+    if (!(e instanceof Error) || e.code) throw e;
+    backToInbox(res, `error=${encodeURIComponent(e.message)}`);
+  }
+});
+
+app.post('/admin/telegram/dismiss', checkCsrf, async (req, res) => {
+  const ids = listParam(req.body.items).map(Number).filter(Number.isInteger);
+  await db.q(`UPDATE tg_inbox SET status = 'ignored' WHERE status = 'new' AND id = ANY($1::int[])`, [ids]);
+  backToInbox(res, 'ok=dismissed');
+});
+
+app.post('/admin/telegram/restore', checkCsrf, async (req, res) => {
+  await db.q(`UPDATE tg_inbox SET status = 'new' WHERE status = 'ignored'`);
+  backToInbox(res, 'ok=restored');
+});
+
+// Small previews of pending images, fetched from Telegram (admins only).
+app.get('/admin/telegram/thumb/:id', async (req, res, next) => {
+  const it = await db.one('SELECT file_id, thumb_file_id, mime, size FROM tg_inbox WHERE id = $1', [Number(req.params.id) || 0]);
+  if (!it) return next();
+  const fileId = it.thumb_file_id || (it.size && it.size <= 3 * 1024 * 1024 ? it.file_id : null);
+  if (!fileId) return res.status(404).end();
+  try {
+    const buf = await storage.telegramFile(fileId);
+    res.set({ 'Content-Type': it.thumb_file_id ? 'image/jpeg' : it.mime, 'Cache-Control': 'private, max-age=86400',
+      'Content-Security-Policy': "default-src 'none'; sandbox" });
+    res.end(buf);
+  } catch (e) {
+    res.status(502).end();
+  }
+});
+
 // ---------- errors ----------
 app.use((req, res) => res.status(404).send(views.message({ title: 'Not found', text: 'That page doesn’t exist.', admin: !!req.admin })));
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
@@ -493,8 +568,10 @@ async function start() {
   server.requestTimeout = 15 * 60 * 1000;
   server.headersTimeout = 65 * 1000;
   server.keepAliveTimeout = 61 * 1000;
+  inbox.connect();
   const stop = () => {
     console.log('Shutting down…');
+    inbox.stop();
     server.close(() => db.pool.end().finally(() => process.exit(0)));
     setTimeout(() => process.exit(0), 10_000).unref();
   };

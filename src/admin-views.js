@@ -14,6 +14,11 @@ const NOTICES = {
   storage: 'Storage checked again.',
   resolved: 'Report resolved.',
   reopened: 'Report reopened.',
+  imported: 'Chapter imported from Telegram.',
+  dismissed: 'Pages dismissed.',
+  restored: 'Dismissed pages are back in the inbox.',
+  source: 'Chat updated.',
+  reconnected: 'Reconnected to Telegram.',
 };
 
 const day = (iso) => String(iso || '').slice(0, 10);
@@ -43,6 +48,7 @@ function shell({ title, active, ctx, crumbs = '', actions = '', notice = '', err
     ['dashboard', '/admin', 'grid', 'Dashboard'],
     ['series', '/admin/series', 'layers', 'Series'],
     ['new', '/admin/series/new', 'plus', 'New series'],
+    ['telegram', '/admin/telegram', 'send', 'Telegram', ctx.inbox],
     ['reports', '/admin/reports', 'flag', 'Reports', ctx.openReports],
   ];
   const msg = NOTICES[notice] || '';
@@ -145,6 +151,7 @@ function dashboard({ ctx, stats, storage, storageDriver, notice }) {
     actions: `<a class="btn" href="/admin/series">${icon('layers')} All series</a><a class="btn primary" href="/admin/series/new">${icon('plus')} New series</a>`,
     body: `
     ${t.urgent_reports ? `<a class="alert-bar" href="/admin/reports">${icon('alert')} <span><b>${t.urgent_reports} urgent report${t.urgent_reports > 1 ? 's' : ''}</b> about possible minors. Take the content down first, then review.</span> <span class="go">Review now ${icon('right')}</span></a>` : ''}
+    ${ctx.inbox ? `<a class="info-bar" href="/admin/telegram">${icon('send')} <span><b>${ctx.inbox} page${ctx.inbox > 1 ? 's' : ''}</b> from Telegram are waiting to be imported.</span> <span class="go">Open inbox ${icon('right')}</span></a>` : ''}
     <section class="kpis">
       ${kpis.map((k) => `<${k.href ? `a href="${k.href}"` : 'div'} class="kpi${k.warn ? ' warn' : ''}">
         <span class="kpi-top"><span class="kpi-ic">${icon(k.ic)}</span><span class="kpi-label">${k.label}</span></span>
@@ -369,4 +376,91 @@ function reports({ ctx, rows, show, counts, notice }) {
   });
 }
 
-module.exports = { login, dashboard, seriesList, newSeries, editSeries, reports, STATUSES };
+
+// ---------- Telegram import ----------
+const SOURCE_STATUS = { allowed: 'Collecting', pending: 'Waiting for approval', blocked: 'Ignored' };
+
+function telegram({ ctx, info, sources, batches, series, counts, storageDriver, notice, error }) {
+  const bot = info.bot ? `@${esc(info.bot)}` : 'your bot';
+  const modeLine = {
+    webhook: info.webhook?.ok
+      ? `<span class="tag-ok">${icon('check')} Listening</span> <span>Telegram sends new posts to this site as they happen.</span>`
+      : `<span class="tag-bad">${icon('alert')} Not connected</span> <span>The webhook isn’t set. Click Reconnect.</span>`,
+    polling: `<span class="tag-ok">${icon('check')} Listening</span> <span>Polling Telegram for new posts (TELEGRAM_POLLING=1).</span>`,
+    off: storageDriver === 'telegram'
+      ? `<span class="tag-bad">${icon('alert')} Off</span> <span>Set <code>PUBLIC_URL</code> to this site’s address (Render sets it for you), or <code>TELEGRAM_POLLING=1</code> for local testing.</span>`
+      : `<span class="tag-bad">${icon('alert')} Off</span> <span>Set <code>TELEGRAM_BOT_TOKEN</code> and <code>TELEGRAM_CHANNEL_ID</code> first.</span>`,
+  }[info.mode];
+  const seriesOptions = (selected) => `<option value="">Choose a series…</option>${series.map((s) => `<option value="${s.id}"${s.id === selected ? ' selected' : ''}>${esc(s.title)}</option>`).join('')}`;
+  const fmtTime = (iso) => String(iso).slice(0, 16).replace('T', ' ');
+  return shell({
+    title: 'Telegram import',
+    active: 'telegram',
+    ctx,
+    notice,
+    error,
+    actions: `<form method="post" action="/admin/telegram/reconnect">${csrfField(ctx.csrf)}<button class="btn">${icon('refresh')} Reconnect</button></form>`,
+    body: `<div class="adm-grid tg-top">
+      <section class="card">
+        <div class="card-head"><h2>${icon('send')} Connection</h2>${info.bot ? `<span class="hint">${bot}</span>` : ''}</div>
+        <p class="storage-line">${modeLine}</p>
+        ${info.webhook?.pending ? `<p class="hint">${info.webhook.pending} update(s) waiting at Telegram.</p>` : ''}
+        ${info.webhook?.lastError ? `<p class="error">${icon('alert')} Telegram’s last delivery error: ${esc(info.webhook.lastError)}</p>` : ''}
+        ${info.error ? `<p class="error">${icon('alert')} ${esc(info.error)}</p>` : ''}
+      </section>
+      <section class="card how">
+        <div class="card-head"><h2>How it works</h2></div>
+        <ol>
+          <li>Add ${bot} to your group or channel and make it an <b>admin</b>. It doesn’t need any special rights, but bots only see every message when they’re admins.</li>
+          <li>Post anything there, reload this page, and click <b>Allow</b> next to the chat.</li>
+          <li>New chapter pages posted there show up below. Captions like “Velvet Rooms Ch 12” pick the series and number for you.</li>
+          <li>Bots can’t read older posts. For chapters already in the group, forward them to ${bot} in a private chat and allow that chat too.</li>
+        </ol>
+        <p class="hint">Send pages <b>as files</b>: Telegram shrinks photos, and long webtoon strips lose detail. Files must be under 20 MB.</p>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-head"><h2>Chats</h2><span class="hint">Only allowed chats are collected</span></div>
+      ${sources.length ? `<ul class="sources">${sources.map((c) => `<li class="src-${esc(c.status)}">
+        <span class="src-ic">${icon(c.type === 'private' ? 'user' : 'send')}</span>
+        <span class="src-body"><b>${esc(c.title || String(c.chat_id))}</b><small>${esc(c.type)} · ${esc(SOURCE_STATUS[c.status] || c.status)} · seen ${esc(ago(c.last_seen))}</small></span>
+        <span class="row-actions">${c.status !== 'allowed' ? `<form method="post" action="/admin/telegram/sources/${c.chat_id}">${csrfField(ctx.csrf)}<input type="hidden" name="status" value="allowed"><button class="btn small primary">${icon('check')} Allow</button></form>` : ''}
+        ${c.status !== 'blocked' ? `<form method="post" action="/admin/telegram/sources/${c.chat_id}">${csrfField(ctx.csrf)}<input type="hidden" name="status" value="blocked"><button class="btn small">${c.status === 'allowed' ? 'Stop collecting' : 'Ignore'}</button></form>` : ''}</span>
+      </li>`).join('')}</ul>` : `<p class="empty">No chats yet. Add ${bot} to your group as an admin, post something, then reload.</p>`}
+    </section>
+
+    <div class="card-head inbox-head"><h2>Inbox</h2>
+      <span class="hint">${batches.length} likely chapter${batches.length === 1 ? '' : 's'} · ${counts.used} pages imported so far</span>
+      ${counts.ignored ? `<form method="post" action="/admin/telegram/restore">${csrfField(ctx.csrf)}<button class="link">Restore ${counts.ignored} dismissed</button></form>` : ''}
+    </div>
+    ${batches.length ? batches.map((b, i) => `<form class="card batch" method="post" action="/admin/telegram/import" data-batch>
+      ${csrfField(ctx.csrf)}
+      <div class="batch-head">
+        <div><b>${esc(b.source)}</b><small>${esc(fmtTime(b.first))}${b.last !== b.first ? ` – ${esc(fmtTime(b.last).slice(11))}` : ''} · <span data-count>${b.items.length}</span> pages</small></div>
+        ${b.captions.length ? `<p class="captions">${b.captions.slice(0, 3).map((c) => `<span>“${esc(c.length > 120 ? `${c.slice(0, 120)}…` : c)}”</span>`).join('')}</p>` : ''}
+      </div>
+      ${b.tooBig ? `<p class="error">${icon('alert')} ${b.tooBig} file(s) are over 20 MB. Bots can’t download those, so untick them and re-post smaller versions.</p>` : ''}
+      <ol class="batch-thumbs" data-batch-thumbs>${b.items.map((it, n) => `<li${it.size && it.size > 20 * 1024 * 1024 ? ' class="too-big"' : ''}>
+        <label><input type="checkbox" name="items" value="${it.id}" checked>
+        <img src="/admin/telegram/thumb/${it.id}" alt="" loading="lazy"><b>${n + 1}</b>
+        <small>${esc(it.file_name || (it.kind === 'photo' ? 'photo' : 'file'))}${it.size ? ` · ${bytes(it.size)}` : ''}</small></label>
+      </li>`).join('')}</ol>
+      <div class="batch-form">
+        <label>Series <select name="series" required>${seriesOptions(b.seriesId)}</select></label>
+        <label>Chapter <input name="number" type="number" step="0.1" min="0" required value="${esc(b.suggestedNumber)}"></label>
+        <label>Title <small>(optional)</small> <input name="title" maxlength="200"></label>
+      </div>
+      <div class="form-foot batch-foot">
+        <button type="button" class="link" data-select-all>Select none</button>
+        ${i < batches.length - 1 ? `<button type="button" class="btn small" data-merge-next title="Pages of one chapter got split? Join them.">${icon('plus')} Merge with next</button>` : ''}
+        <span class="spacer"></span>
+        <button class="btn small" formaction="/admin/telegram/dismiss" formnovalidate>Dismiss</button>
+        <button class="btn primary">${icon('check')} Import as chapter</button>
+      </div>
+    </form>`).join('') : `<p class="all-good big">${icon('check')} Inbox is empty. New pages posted in allowed chats will appear here.</p>`}
+    ${series.length ? '' : '<p class="hint">Create a series first, then import chapters into it.</p>'}`,
+  });
+}
+
+module.exports = { login, dashboard, seriesList, newSeries, editSeries, reports, telegram, STATUSES };

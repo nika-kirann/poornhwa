@@ -132,6 +132,37 @@ CREATE INDEX IF NOT EXISTS idx_reports_open ON reports(resolved, created_at DESC
 -- Added later: safe to re-run on existing databases.
 ALTER TABLE series ADD COLUMN IF NOT EXISTS featured boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at);
+
+-- Telegram import: chats the bot has seen, and images posted in the allowed ones.
+CREATE TABLE IF NOT EXISTS tg_sources (
+  chat_id bigint PRIMARY KEY,
+  title text NOT NULL DEFAULT '',
+  type text NOT NULL DEFAULT '',
+  status text NOT NULL DEFAULT 'pending',
+  first_seen timestamptz NOT NULL DEFAULT now(),
+  last_seen timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS tg_inbox (
+  id serial PRIMARY KEY,
+  chat_id bigint NOT NULL,
+  message_id bigint NOT NULL,
+  media_group_id text,
+  file_id text NOT NULL,
+  file_unique_id text NOT NULL,
+  thumb_file_id text,
+  kind text NOT NULL,
+  mime text NOT NULL,
+  size integer,
+  width integer,
+  height integer,
+  file_name text NOT NULL DEFAULT '',
+  caption text NOT NULL DEFAULT '',
+  posted_at timestamptz NOT NULL,
+  status text NOT NULL DEFAULT 'new',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (chat_id, message_id, file_unique_id)
+);
+CREATE INDEX IF NOT EXISTS idx_tg_inbox_status ON tg_inbox(status, chat_id, message_id);
 `;
 
 async function migrate() {

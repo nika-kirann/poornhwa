@@ -57,6 +57,9 @@ Render's free tier, with data in Supabase and images in a private Telegram chann
   - deleting a series only after you type its title
   - a report queue with Open, Resolved and All tabs; urgent reports come first, and resolved ones can
     be reopened
+- **Telegram import:** chapters posted in your own Telegram group or channel land in an admin inbox.
+  Nothing is downloaded or re-uploaded: the site points at the files already on Telegram. See
+  [Importing chapters from your Telegram group](#5-importing-chapters-from-your-telegram-group).
 - **Moderation:** a Report button on every series and chapter, and a report queue in the admin panel
   that lists suspected-minor reports first. Creating a series requires confirming that all characters
   are adults and that you have the rights to publish the work.
@@ -122,6 +125,32 @@ Render's free tier puts the service to sleep after 15 minutes without traffic.
    reached, so you also get an alert when Supabase is down. Each check runs a tiny query, which also
    stops Supabase from pausing a free project after a week without activity.
 
+### 5. Importing chapters from your Telegram group
+
+If your chapters are already posted in **your own** Telegram group or channel, the bot can collect
+them so you don't upload them again. The site stores only a reference to each file, so it uses no
+extra space, and deleting a chapter on the site never deletes your posts.
+
+1. Add your bot to the group or channel and make it an **admin**. It needs no special rights, but
+   bots only see every message when they're admins.
+2. Post anything there. Open **Backstage → Telegram**, and click **Allow** next to the chat.
+3. From now on, pages posted there appear in the inbox, grouped into likely chapters. A caption like
+   `Velvet Rooms Ch 12` picks the series and chapter number. Check the pages, untick any you don't
+   want, use **Merge with next** if one chapter was split, and click **Import as chapter**.
+4. **Older chapters:** Telegram doesn't let bots read past messages. Forward the old posts to your bot
+   in a private chat, allow that chat on the same page, and import them the same way.
+
+Notes:
+
+- Post pages **as files**, not photos. Telegram shrinks photos, which ruins long webtoon strips.
+- Bots can't download files over 20 MB, so those are flagged and can't be imported.
+- On Render this uses a webhook at `/telegram/webhook`, set up automatically from Render's
+  `RENDER_EXTERNAL_URL`. If the Connection box says it isn't connected, click **Reconnect**.
+- Only bring in work you own or are licensed to publish. The rights confirmation you give when you
+  create a series covers imported chapters too.
+- Don't run the site locally with the production bot and `TELEGRAM_POLLING=1`: polling removes the
+  webhook. Use a second bot for testing; the live site also restores its webhook when it restarts.
+
 ### Free-tier limits to know
 
 - **Render:** 750 instance hours a month, enough for one service running all month. About 100 GB of
@@ -179,6 +208,8 @@ http://localhost:3000, and the admin password is `admin` unless you set `ADMIN_P
 | `PG_POOL_MAX` | `5` | Maximum database connections |
 | `TELEGRAM_API_BASE` | `https://api.telegram.org` | Point at a self-hosted Bot API server to lift the 20 MB limit |
 | `UPLOADS_DIR` | `uploads/` | Image folder when Telegram isn't configured |
+| `PUBLIC_URL` | Render's `RENDER_EXTERNAL_URL` | Site address, used for the Telegram import webhook |
+| `TELEGRAM_POLLING` | — | `1` makes the bot poll for updates instead of using a webhook (local testing; use a separate bot) |
 
 ## Layout
 
@@ -186,6 +217,7 @@ http://localhost:3000, and the admin password is `admin` unless you set `ADMIN_P
 src/server.js        routes, age gate, admin auth, uploads, /healthz
 src/db.js            Postgres schema and queries
 src/storage.js       image storage: Telegram channel, or local disk in development
+src/telegram-inbox.js  Telegram import: webhook/polling, inbox batches, importing chapters
 src/views.js         public page templates
 src/admin-views.js   admin templates (public/js/admin.js drives the admin pages)
 src/mascot.js        Scarlet, the SVG hostess (shared by the widget, age gate and reader)

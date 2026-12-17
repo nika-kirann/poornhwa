@@ -1036,3 +1036,48 @@ body.admin-login main { min-height: 100vh; display: grid; place-items: center; p
   .kpi-value { font-size: 1.7rem; }
   .series-table th:nth-child(6), .series-table td:nth-child(6) { display: none; }
 }
+
+/* ============ admin: Telegram import ============ */
+.info-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; padding: 12px 16px; border-radius: 14px; border: 1px solid rgba(var(--accent-rgb), 0.4); background: rgba(var(--accent-rgb), 0.1); color: var(--text); text-decoration: none; }
+.info-bar > .ic { width: 20px; height: 20px; color: var(--rose-2); flex: none; }
+.info-bar .go { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-weight: 700; }
+.info-bar .go .ic { width: 16px; height: 16px; }
+.tg-top { margin-bottom: 18px; }
+.how ol { margin: 0 0 12px; padding-left: 20px; display: grid; gap: 8px; color: #e9d3dc; font-size: 0.92rem; }
+.how .hint { margin: 0; font-size: 0.85rem; }
+code { padding: 1px 6px; border-radius: 6px; background: var(--glass-2); font-size: 0.85em; }
+.sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.sources li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: var(--glass); border: 1px solid var(--line); flex-wrap: wrap; }
+.src-ic { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: rgba(var(--accent-rgb), 0.14); color: var(--rose-2); flex: none; }
+.src-ic .ic { width: 17px; height: 17px; }
+.src-body { flex: 1; min-width: 160px; display: grid; }
+.src-body small { color: var(--muted); font-size: 0.8rem; }
+.src-allowed { border-color: rgba(79, 216, 160, 0.35) !important; }
+.src-allowed .src-ic { background: rgba(79, 216, 160, 0.12); color: var(--ok); }
+.src-pending { border-color: rgba(240, 185, 138, 0.4) !important; }
+.src-pending .src-ic { background: rgba(240, 185, 138, 0.12); color: var(--gold); }
+.src-blocked { opacity: 0.55; }
+.sources .row-actions { gap: 6px; }
+.inbox-head { margin: 26px 0 12px; }
+.inbox-head h2 { font-size: 1.4rem; }
+.inbox-head form { margin: 0 0 0 auto; }
+.batch { margin-bottom: 16px; }
+.batch-head { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; justify-content: space-between; margin-bottom: 12px; }
+.batch-head b { display: block; }
+.batch-head small { color: var(--muted); }
+.captions { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.captions span { padding: 4px 10px; border-radius: 8px; background: var(--glass); border-left: 3px solid var(--rose); font-size: 0.85rem; color: #e9d3dc; }
+.batch-thumbs { list-style: none; margin: 0 0 14px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; max-height: 360px; overflow-y: auto; }
+.batch-thumbs li { position: relative; border-radius: 10px; overflow: hidden; background: var(--bg3); border: 2px solid rgba(var(--accent-rgb), 0.45); transition: opacity 0.2s, border-color 0.2s; }
+.batch-thumbs li.off { opacity: 0.35; border-color: var(--line); }
+.batch-thumbs li.too-big { border-color: var(--danger); }
+.batch-thumbs label { display: block; margin: 0; cursor: pointer; font-weight: 400; }
+.batch-thumbs input { position: absolute; right: 6px; top: 6px; width: 18px; height: 18px; margin: 0; accent-color: var(--rose); z-index: 1; }
+.batch-thumbs img { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: cover; background: linear-gradient(135deg, var(--bg3), var(--bg2)); }
+.batch-thumbs b { position: absolute; left: 5px; top: 5px; min-width: 20px; padding: 1px 6px; border-radius: 99px; background: rgba(10, 5, 8, 0.85); font-size: 0.7rem; text-align: center; }
+.batch-thumbs small { display: block; padding: 3px 6px; font-size: 0.65rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.batch-form { display: grid; grid-template-columns: minmax(0, 2fr) 120px minmax(0, 2fr); gap: 12px; align-items: end; }
+.batch-form label { margin: 0 0 12px; }
+.batch-foot { align-items: center; flex-wrap: wrap; }
+.batch-foot .spacer { flex: 1; }
+@media (max-width: 640px) { .batch-form { grid-template-columns: 1fr; } }

@@ -208,6 +208,34 @@ async function serve(req, res) {
   Readable.fromWeb(r.body).on('error', () => res.destroy()).pipe(res);
 }
 
+/**
+ * Adds media rows that point at files already on Telegram (for example pages posted in the owner's
+ * group). Nothing is uploaded, and no tg_message_id is kept, so deleting a chapter never deletes the
+ * original posts. Runs inside the caller's transaction.
+ * @param {import('pg').PoolClient} client
+ * @param {{file_id: string, mime: string, size: number|null}[]} files
+ */
+async function insertTelegramRefs(client, files) {
+  const ids = files.map(() => newId());
+  await client.query(`INSERT INTO media (id, driver, tg_file_id, mime, size)
+    SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[])`,
+  [ids, files.map(() => 'telegram'), files.map((f) => f.file_id), files.map((f) => f.mime), files.map((f) => f.size ?? null)]);
+  return ids;
+}
+
+/** Downloads a (small) Telegram file by file_id, with the in-memory cache. Used for admin previews. */
+async function telegramFile(fileId) {
+  const key = `tg:${fileId}`;
+  const hit = byteCache.get(key);
+  if (hit) return hit.v;
+  if (!inflight.has(key)) {
+    inflight.set(key, tgDownload(fileId)
+      .then(async (r) => { const buf = Buffer.from(await r.arrayBuffer()); byteCache.set(key, buf, buf.length); return buf; })
+      .finally(() => inflight.delete(key)));
+  }
+  return inflight.get(key);
+}
+
 /** Checks the bot can post to the channel. Returns a short status string. */
 async function check() {
   if (DRIVER === 'local') return `local disk (${UPLOADS})`;
@@ -220,4 +248,7 @@ async function check() {
   return `Telegram channel “${chat.title}” via @${me.username}`;
 }
 
-module.exports = { DRIVER, MAX_FILE_BYTES, put, putMany, remove, serve, check };
+// The Telegram download limit applies to imported files too (they're served through the Bot API).
+const TG_MAX_DOWNLOAD = process.env.TELEGRAM_API_BASE ? Infinity : 20 * 1024 * 1024;
+
+module.exports = { DRIVER, MAX_FILE_BYTES, TG_MAX_DOWNLOAD, HAS_BOT: !!TOKEN, TOKEN, tg, put, putMany, remove, serve, check, insertTelegramRefs, telegramFile };
