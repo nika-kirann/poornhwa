@@ -45,7 +45,9 @@ Render's free tier, with data in Supabase and images in a private Telegram chann
 ## How it's put together
 
 - **Supabase (Postgres)** stores everything except the images: series, chapters, tags, reports, and
-  the key used to sign cookies. Tables are created automatically on first start.
+  the key used to sign cookies. Tables are created automatically on first start, in their own
+  `poornhwa` schema. They're kept out of `public` because Supabase exposes `public` through its REST
+  API with a key that is meant to be public, and so they can't clash with other tables there.
 - **A private Telegram channel** stores the images. A bot posts each cover and page to the channel as a
   file (uncompressed), in albums of 10. The database keeps Telegram's `file_id`, and `/media/<id>`
   streams the image back through the server, behind the age gate. Recently viewed images are cached
@@ -150,6 +152,7 @@ http://localhost:3000, and the admin password is `admin` unless you set `ADMIN_P
 | `PORT` | `3000` (`10000` in Docker) | HTTP port |
 | `NODE_ENV` | — | `production` marks cookies `Secure` and sends HSTS |
 | `MEDIA_CACHE_MB` | `64` | Memory used to cache images fetched from Telegram |
+| `DB_SCHEMA` | `poornhwa` | Postgres schema that holds the app's tables |
 | `PG_POOL_MAX` | `5` | Maximum database connections |
 | `TELEGRAM_API_BASE` | `https://api.telegram.org` | Point at a self-hosted Bot API server to lift the 20 MB limit |
 | `UPLOADS_DIR` | `uploads/` | Image folder when Telegram isn't configured |

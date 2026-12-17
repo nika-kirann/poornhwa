@@ -13,6 +13,15 @@ if (!DATABASE_URL) {
   process.exit(1);
 }
 
+// All tables live in their own schema, not "public". Supabase exposes "public" through its REST API
+// with a key that is meant to be public, and other apps or templates may already use names like
+// "reports" there.
+const SCHEMA = process.env.DB_SCHEMA || 'poornhwa';
+if (!/^[a-z_][a-z0-9_]{0,62}$/.test(SCHEMA)) {
+  console.error('DB_SCHEMA may only contain lowercase letters, digits and underscores.');
+  process.exit(1);
+}
+
 const isLocal = /@(localhost|127\.0\.0\.1|postgres|db)(:|\/)/.test(DATABASE_URL);
 const pool = new Pool({
   connectionString: DATABASE_URL,
@@ -24,6 +33,8 @@ const pool = new Pool({
   application_name: 'poornhwa',
 });
 pool.on('error', (err) => console.error('Postgres pool error:', err.message));
+// Runs before any other query on each new connection.
+pool.on('connect', (client) => { client.query(`SET search_path TO ${SCHEMA}`).catch(() => {}); });
 
 const q = (text, params) => pool.query(text, params);
 const one = async (text, params) => (await pool.query(text, params)).rows[0] || null;
@@ -44,7 +55,7 @@ async function tx(fn) {
   }
 }
 
-const SCHEMA = `
+const TABLES = `
 CREATE TABLE IF NOT EXISTS settings (
   key text PRIMARY KEY,
   value text NOT NULL
@@ -123,7 +134,9 @@ async function migrate() {
   // Serialise migrations if several instances start at once.
   await tx(async (c) => {
     await c.query('SELECT pg_advisory_xact_lock(727274)');
-    await c.query(SCHEMA);
+    await c.query(`CREATE SCHEMA IF NOT EXISTS ${SCHEMA}`);
+    await c.query(`SET LOCAL search_path TO ${SCHEMA}`);
+    await c.query(TABLES);
   });
 }
 
@@ -195,4 +208,4 @@ async function getChapter(seriesId, number) {
   return Object.assign(c, { pages, prev, next });
 }
 
-module.exports = { pool, q, one, all, tx, migrate, sessionSecret, setTags, listSeries, allTags, getSeries, getChapter };
+module.exports = { SCHEMA, pool, q, one, all, tx, migrate, sessionSecret, setTags, listSeries, allTags, getSeries, getChapter };
